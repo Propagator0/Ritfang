@@ -1,8 +1,9 @@
 import { type Content, Editor, type Extensions } from "@tiptap/core";
+import { undoDepth } from "@tiptap/pm/history";
 import { type Node as Doc, Slice } from "@tiptap/pm/model";
 import { AllSelection, NodeSelection, Selection, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { extensions, parseOptions, starterOptions, toHtml } from "./html";
 import { changedScenes, flowExtensions, joinScenes, sceneHtml, sceneSpots, setTitles } from "./scenes";
 
@@ -16,7 +17,10 @@ const BOOK = [
 ];
 
 const opened: Editor[] = [];
-afterEach(() => opened.splice(0).forEach((e) => e.destroy()));
+afterEach(() => {
+  opened.splice(0).forEach((e) => e.destroy());
+  vi.useRealTimers();
+});
 function edit(extensions: Extensions, content: Content): Editor {
   opened.push(new Editor({ extensions, content, parseOptions }));
   return opened.at(-1)!;
@@ -226,6 +230,15 @@ const COMMANDS: Record<string, (e: Editor) => void> = {
   code: (e) => e.commands.toggleCodeBlock(),
 };
 
+/**
+ * Undo takes keys pressed within half a second of each other together, so time matters.
+ * Here it's made up: sometimes a flurry of keys and sometimes a pause.
+ */
+function passTime(random: Random) {
+  if (!vi.isFakeTimers()) vi.useFakeTimers({ toFake: ["Date"], now: 0 });
+  vi.setSystemTime(Date.now() + [0, 40, 300, 900][random(4)]!);
+}
+
 /** TipTap itself gives up on a few odd moves. Then nothing may have changed. */
 function move(...args: Parameters<typeof reallyMove>): string {
   const { doc } = args[0].state;
@@ -277,6 +290,15 @@ function reallyMove(e: Editor, random: Random, clipboard: { slice?: unknown }, p
   }
 }
 
+/** Back to the very beginning. An undo that does nothing must not count as one. */
+function undoAll(e: Editor, what: string) {
+  while (e.can().undo()) {
+    const left = undoDepth(e.state);
+    e.commands.undo();
+    expect(undoDepth(e.state), `${what}: undo is stuck`).toBeLessThan(left);
+  }
+}
+
 /** Put the cursor, or a selection, somewhere at random between two positions. */
 function grab(e: Editor, random: Random, from: number, to: number) {
   const { doc, tr } = e.state;
@@ -307,6 +329,7 @@ test("random hands can't eat a scene", { timeout: 600_000 }, () => {
     const clipboard = {};
     const log: string[] = [];
     for (let i = 0; i < 80; i++) {
+      passTime(random);
       grab(e, random, 0, e.state.doc.content.size);
       if (random(25) === 0) press(e, "a", { ctrlKey: true });
       const { doc, selection } = e.state;
@@ -336,16 +359,41 @@ test("random hands can't eat a scene", { timeout: 600_000 }, () => {
       });
 
       if (random(6) === 0) {
-        // Undo goes back exactly, and redo comes forward again.
         while (e.can().undo() && random(3)) e.commands.undo();
         expect(ids(e), `${what}, undo`).toEqual(BOOK.map((s) => s.id));
         if (random(2)) while (e.can().redo()) e.commands.redo();
         e.state.doc.check();
       }
     }
-    while (e.can().undo()) e.commands.undo();
+    undoAll(e, `seed ${seed}`);
     expect(texts(e), `seed ${seed}: undo everything`).toEqual(texts(page()));
     e.destroy();
+  }
+});
+
+test("undo always finds the way back, on an ordinary page too", { timeout: 600_000 }, () => {
+  for (let seed = FIRST; seed <= LAST; seed++) {
+    const random = randomizer(seed * 3);
+    const { html } = BOOK[seed % BOOK.length]!;
+    const e = edit(extensions, html);
+    const before = toHtml(e.state.doc);
+    const clipboard = {};
+    for (let i = 0; i < 80; i++) {
+      passTime(random);
+      grab(e, random, 0, e.state.doc.content.size);
+      if (random(12) === 0) press(e, "a", { ctrlKey: true });
+      move(e, random, clipboard);
+      if (random(6) === 0) {
+        while (e.can().undo() && random(3)) e.commands.undo();
+        if (random(2)) while (e.can().redo()) e.commands.redo();
+      }
+    }
+    undoAll(e, `seed ${seed}`);
+    // The empty last line that lets you leave a list may be there or not.
+    expect(toHtml(e.state.doc).replace(/<p><\/p>\n$/, ""), `seed ${seed}`).toBe(
+      before.replace(/<p><\/p>\n$/, ""),
+    );
+    opened.splice(0).forEach((x) => x.destroy());
   }
 });
 

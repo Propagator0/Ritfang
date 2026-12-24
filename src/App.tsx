@@ -13,7 +13,7 @@ export function App() {
     // The web engine's own right-click menu offers "Reload", which makes no
     // sense here. Keep it only where it helps: copy and paste in text.
     const noMenu = (e: MouseEvent) => {
-      if (!(e.target as Element).closest("input, .page")) e.preventDefault();
+      if (!(e.target as Element).closest("input, textarea, .page, .old-text")) e.preventDefault();
     };
     window.addEventListener("contextmenu", noMenu);
     return () => window.removeEventListener("contextmenu", noMenu);

@@ -31,6 +31,13 @@ export interface Recent {
   folder: string;
 }
 
+/** A document's text, or why it couldn't be read. */
+export interface Loaded {
+  id: string;
+  html: string | null;
+  error: string | null;
+}
+
 export interface Found {
   id: string;
   title: string;
@@ -68,13 +75,17 @@ export const addDocument = (title: string, place: Place) =>
   invoke<[id: string, manifest: Manifest]>("add_document", { title, place });
 export const renameDocument = (id: string, title: string) =>
   invoke<Manifest>("rename_document", { id, title });
-export const moveDocument = (id: string, place: Place) =>
-  invoke<Manifest>("move_document", { id, place });
-export const trashDocument = (id: string) => invoke<Manifest>("trash_document", { id });
+export const getManifest = () => invoke<Manifest>("get_manifest");
+export const renameProject = (title: string) => invoke<Manifest>("rename_project", { title });
+export const moveDocuments = (ids: string[], place: Place) =>
+  invoke<Manifest>("move_documents", { ids, place });
+export const mergeDocuments = (ids: string[]) => invoke<Manifest>("merge_documents", { ids });
+export const trashDocuments = (ids: string[]) => invoke<Manifest>("trash_documents", { ids });
 export const putBack = (id: string) => invoke<Manifest>("put_back", { id });
 export const deleteForever = (id: string) => invoke<Manifest>("delete_forever", { id });
 export const emptyTrash = () => invoke<Manifest>("empty_trash");
 export const readDocument = (id: string) => invoke<string>("read_document", { id });
+export const readDocuments = (ids: string[]) => invoke<Loaded[]>("read_documents", { ids });
 export const writeDocument = (id: string, html: string) =>
   invoke<void>("write_document", { id, html });
 export const setSynopsis = (id: string, text: string) =>

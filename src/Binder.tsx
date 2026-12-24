@@ -8,8 +8,14 @@ import {
   dropAt,
   findNode,
   idsIn,
+  inOrder,
+  isInBinder,
   isTrashed,
+  outermost,
+  PROJECT,
+  PROJECT_CLOSED,
   type Row,
+  rowsBetween,
   step,
   TRASH,
   trashRows,
@@ -19,13 +25,15 @@ const INDENT = 16; // the same number is in style.css as --indent
 
 /** What the binder can ask for. Workspace does the actual work. */
 export interface BinderActions {
-  show: (id: string) => void;
+  /** Show these. One, or several as one continuous text. */
+  pick: (ids: string[]) => void;
   /** Put the cursor in the text. */
   write: () => void;
   add: (place: Place) => void;
   rename: (id: string, title: string) => void;
-  move: (id: string, place: Place) => void;
-  trash: (id: string) => void;
+  move: (ids: string[], place: Place) => void;
+  trash: (ids: string[]) => void;
+  merge: (ids: string[]) => void;
   putBack: (id: string) => void;
   deleteForever: (id: string) => void;
   emptyTrash: () => void;
@@ -34,29 +42,38 @@ export interface BinderActions {
 
 interface Props {
   manifest: Manifest;
-  current: string | null;
+  /** What's picked, in the order of the binder. */
+  picked: string[];
+  /** The document the cursor is in. On a long page it's one of many. */
+  here: string | null;
   open: ReadonlySet<string>;
   setOpen: (id: string, open: boolean) => void;
   actions: BinderActions;
 }
 
 interface Drag {
-  id: string;
+  ids: string[];
   title: string;
   x: number;
   y: number;
   drop: Drop | typeof TRASH | null;
 }
 
-export function Binder({ manifest, current, open, setOpen, actions }: Props) {
+export function Binder({ manifest, picked, here, open, setOpen, actions }: Props) {
   const inBinder = binderRows(manifest, open);
   const inTrash = trashRows(manifest, open);
   const rows = [...inBinder, ...inTrash];
 
-  // The row the keyboard is on. Usually the open document, but it can also be
-  // the trash itself, which has no text to open.
-  const [active, setActive] = useState(current);
-  useEffect(() => setActive(current), [current]);
+  const several = picked.length > 1;
+
+  // The row the keyboard is on. Usually one that's picked, but it can also be the
+  // trash itself, which has no text to open.
+  const [active, setActive] = useState<string | null>(null);
+  useEffect(() => {
+    setActive((now) => (now && picked.includes(now) ? now : (picked[0] ?? null)));
+  }, [picked]);
+  // Where picking a range with Shift starts from.
+  const anchor = useRef<string | null>(null);
   const activeId = rows.some((r) => r.id === active) ? active : (rows[0]?.id ?? null);
 
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -90,21 +107,56 @@ export function Binder({ manifest, current, open, setOpen, actions }: Props) {
     }
   });
 
-  function goTo(id: string) {
+  function putKeyboardOn(id: string) {
     setActive(id);
     rowElement(id)?.focus();
-    if (id !== TRASH && id !== current) actions.show(id);
   }
+
+  function goTo(id: string) {
+    putKeyboardOn(id);
+    if (id === TRASH) return;
+    anchor.current = id;
+    if (several || picked[0] !== id) actions.pick([id]);
+  }
+
+  /** Ctrl+click: add this one, or take it off again. */
+  function pickToo(id: string) {
+    // The trash and the project itself don't mix with other picks.
+    const mixes = [...picked, id].every((p) => isInBinder(manifest, p));
+    if (!mixes) return goTo(id);
+    const now = picked.includes(id) ? picked.filter((p) => p !== id) : [...picked, id];
+    if (!now.length) return;
+    // After taking one off, go on from one that's still picked.
+    const from = now.includes(id) ? id : now.at(-1)!;
+    putKeyboardOn(from);
+    anchor.current = from;
+    actions.pick(inOrder(manifest, now));
+  }
+
+  /** Shift+click: everything from where you started up to here. */
+  function pickUpTo(id: string) {
+    const from = anchor.current ?? picked[0];
+    if (!from || !isInBinder(manifest, id) || !isInBinder(manifest, from)) return goTo(id);
+    putKeyboardOn(id);
+    actions.pick(rowsBetween(inBinder, from, id));
+  }
+
+  // The project's row is open unless you close it, so it's remembered the other way
+  // round from the rest.
+  const toggle = (id: string, isOpen: boolean) =>
+    id === PROJECT ? setOpen(PROJECT_CLOSED, !isOpen) : setOpen(id, isOpen);
+  /** The things a command is about: all that's picked if this is one of them. */
+  const allWith = (id: string) => (several && picked.includes(id) ? picked : [id]);
 
   const { drag, startDrag, wasDragged } = useDrag({
     manifest,
     rows: inBinder,
     list,
     tree,
-    onHover: (id) => setOpen(id, true),
-    onDrop: (id, drop) => {
-      if (drop === TRASH) actions.trash(id);
-      else actions.move(id, drop.place);
+    onHover: (id) => toggle(id, true),
+    onDrop: (ids, drop) => {
+      if (drop === TRASH) actions.trash(ids);
+      else actions.move(ids, drop.place);
     },
   });
 
@@ -116,14 +168,20 @@ export function Binder({ manifest, current, open, setOpen, actions }: Props) {
 
     if (e.ctrlKey && !e.altKey && !e.shiftKey) {
       if (e.key.startsWith("Arrow")) {
-        const place = step(manifest, row.id, e.key);
-        if (place) actions.move(row.id, place);
+        // One step at a time only makes sense for one at a time.
+        const place = allWith(row.id).length === 1 && step(manifest, row.id, e.key);
+        if (place) actions.move([row.id], place);
       } else if (e.key.toLowerCase() === "z") actions.undo();
       else return;
       e.preventDefault();
       return;
     }
     if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      const next = inBinder[at + (e.key === "ArrowUp" ? -1 : 1)];
+      if (next && next.id !== PROJECT) pickUpTo(next.id);
+      return e.preventDefault();
+    }
 
     switch (e.key) {
       case "ArrowDown":
@@ -139,20 +197,20 @@ export function Binder({ manifest, current, open, setOpen, actions }: Props) {
         goTo(rows.at(-1)!.id);
         break;
       case "ArrowRight":
-        if (row.hasChildren && !row.open) setOpen(row.id, true);
+        if (row.hasChildren && !row.open) toggle(row.id, true);
         else if (row.open) goTo(rows[at + 1]!.id);
         break;
       case "ArrowLeft":
-        if (row.open) setOpen(row.id, false);
+        if (row.open) toggle(row.id, false);
         else if (row.parent) goTo(row.parent);
         break;
       case "F2":
         if (editable) setRenaming(row.id);
         break;
       case "Delete":
-        if (!editable) break;
+        if (!editable || row.id === PROJECT) break;
         if (row.inTrash) actions.deleteForever(row.id);
-        else actions.trash(row.id);
+        else actions.trash(allWith(row.id));
         break;
       case "Enter":
         if (editable) actions.write();
@@ -170,7 +228,9 @@ export function Binder({ manifest, current, open, setOpen, actions }: Props) {
     e.preventDefault();
     const element = (e.target as Element).closest<HTMLElement>("[data-id]");
     const id = element?.dataset.id ?? null;
-    if (id) goTo(id);
+    // On one of several that are picked, the menu is about all of them.
+    if (id && allWith(id).length > 1) putKeyboardOn(id);
+    else if (id) goTo(id);
     // The keyboard's menu key gives no position, so use the row's.
     const box = e.clientX || e.clientY ? null : element?.getBoundingClientRect();
     setMenu({ x: box ? box.left + 32 : e.clientX, y: box ? box.bottom : e.clientY, id });
@@ -178,6 +238,20 @@ export function Binder({ manifest, current, open, setOpen, actions }: Props) {
 
   function menuFor(id: string | null): (MenuItem | null)[] {
     if (id === null) return [{ label: "New document", run: () => actions.add("end") }];
+    if (id === PROJECT) {
+      return [
+        { label: "New document", run: () => actions.add("end") },
+        { label: "Rename project", keys: "F2", run: () => setRenaming(PROJECT) },
+      ];
+    }
+    const ids = allWith(id);
+    if (ids.length > 1) {
+      return [
+        { label: `Merge ${ids.length} documents`, run: () => actions.merge(ids) },
+        null,
+        { label: `Move ${ids.length} to trash`, keys: "Del", run: () => actions.trash(ids) },
+      ];
+    }
     if (id === TRASH) return [{ label: "Empty trash", run: actions.emptyTrash }];
     if (isTrashed(manifest, id)) {
       return [
@@ -192,7 +266,7 @@ export function Binder({ manifest, current, open, setOpen, actions }: Props) {
       { label: "New document inside", keys: "Ctrl+Shift+N", run: () => actions.add({ inside: id }) },
       null,
       { label: "Rename", keys: "F2", run: () => setRenaming(id) },
-      { label: "Move to trash", keys: "Del", run: () => actions.trash(id) },
+      { label: "Move to trash", keys: "Del", run: () => actions.trash([id]) },
     ];
   }
 
@@ -215,18 +289,25 @@ export function Binder({ manifest, current, open, setOpen, actions }: Props) {
         role="treeitem"
         aria-level={row.depth + 1}
         aria-expanded={row.hasChildren ? row.open : undefined}
-        aria-selected={row.id === current}
+        aria-selected={picked.includes(row.id)}
+        data-here={(row.id === here && !picked.includes(row.id)) || undefined}
         tabIndex={row.id === activeId ? 0 : -1}
         data-id={row.id}
         data-into={row.id === into || undefined}
         data-line={!row.inTrash ? lineHere : undefined}
-        data-moving={drag?.id === row.id || undefined}
+        data-moving={drag?.ids.includes(row.id) || undefined}
         style={{ "--depth": row.depth, "--line": line?.depth } as React.CSSProperties}
-        onClick={() => {
-          if (!wasDragged() && renaming !== row.id) goTo(row.id);
+        onClick={(e) => {
+          if (wasDragged() || renaming === row.id) return;
+          if (e.shiftKey) pickUpTo(row.id);
+          else if (e.ctrlKey) pickToo(row.id);
+          else goTo(row.id);
         }}
         onDoubleClick={() => (isTrash ? setOpen(TRASH, !row.open) : setRenaming(row.id))}
-        onPointerDown={(e) => !isTrash && renaming !== row.id && startDrag(e, row)}
+        onPointerDown={(e) => {
+          const still = isTrash || row.id === PROJECT || renaming === row.id;
+          if (!still) startDrag(e, row, outermost(manifest, allWith(row.id)));
+        }}
       >
         {row.trail.map((on, column) => on && <Guide key={column} column={column} />)}
         {row.depth > 0 && (
@@ -242,12 +323,12 @@ export function Binder({ manifest, current, open, setOpen, actions }: Props) {
           onDoubleClick={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
-            setOpen(row.id, !row.open);
+            toggle(row.id, !row.open);
           }}
         >
           <Icon name="chevron" />
         </button>
-        <Icon name={isTrash ? "trash" : row.hasChildren ? "pages" : "page"} />
+        <Icon name={iconFor(row)} />
         {renaming === row.id ? (
           <RenameBox
             title={row.title}
@@ -271,6 +352,7 @@ export function Binder({ manifest, current, open, setOpen, actions }: Props) {
       ref={tree}
       role="tree"
       aria-label="Binder"
+      aria-multiselectable="true"
       onKeyDown={onKeyDown}
       onContextMenu={openMenu}
       data-dragging={drag ? "" : undefined}
@@ -289,6 +371,9 @@ export function Binder({ manifest, current, open, setOpen, actions }: Props) {
     </div>
   );
 }
+
+const iconFor = (row: Row) =>
+  row.id === TRASH ? "trash" : row.id === PROJECT ? "book" : row.hasChildren ? "pages" : "page";
 
 /** One piece of the tree lines: │, ├ or └. */
 function Guide(props: { column: number; end?: boolean; branch?: "short" | "long" }) {
@@ -338,7 +423,7 @@ function useDrag(options: {
   list: React.RefObject<HTMLDivElement | null>;
   tree: React.RefObject<HTMLDivElement | null>;
   onHover: (id: string) => void;
-  onDrop: (id: string, drop: Drop | typeof TRASH) => void;
+  onDrop: (ids: string[], drop: Drop | typeof TRASH) => void;
 }) {
   const [drag, setDrag] = useState<Drag | null>(null);
   // The listeners below outlive a redraw, so they look here for fresh values.
@@ -357,13 +442,16 @@ function useDrag(options: {
     };
   }, []);
 
-  function startDrag(down: React.PointerEvent, row: Row) {
+  /** Start dragging `ids`, held by `row`. */
+  function startDrag(down: React.PointerEvent, row: Row, ids: string[]) {
     dragged.current = false;
     if (down.button !== 0) return;
     stop.current?.();
-    const node = findNode(options.manifest, row.id);
-    if (!node) return;
-    const moving = new Set(idsIn(node));
+    // From the trash there's only ever one, and it isn't in the binder's order.
+    if (!ids.length) ids = [row.id];
+    const nodes = ids.map((id) => findNode(options.manifest, id)).filter((n) => n !== undefined);
+    const moving = new Set(nodes.flatMap(idsIn));
+    const title = ids.length > 1 ? `${ids.length} documents` : row.title;
     const start = { x: down.clientX, y: down.clientY };
     let now = start;
     let drop: Drag["drop"] = null;
@@ -397,7 +485,7 @@ function useDrag(options: {
           ? { id: into, timer: window.setTimeout(() => latest.current.onHover(into), 600) }
           : null;
       }
-      setDrag({ id: row.id, title: row.title, ...now, drop });
+      setDrag({ ids, title, ...now, drop });
     }
 
     // Near the top or bottom edge, the binder scrolls along.
@@ -437,7 +525,7 @@ function useDrag(options: {
     function up() {
       const result = dragged.current ? drop : null;
       end();
-      if (result) latest.current.onDrop(row.id, result);
+      if (result) latest.current.onDrop(ids, result);
     }
     function key(e: KeyboardEvent) {
       if (!dragged.current) return;

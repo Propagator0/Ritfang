@@ -118,8 +118,17 @@ fn rename_document(open: State<Open>, id: NodeId, title: &str) -> Answer<Manifes
 }
 
 #[tauri::command(async)]
-fn rename_project(open: State<Open>, title: &str) -> Answer<Manifest> {
-    open.change(|p| p.rename_project(title))
+fn get_manifest(open: State<Open>) -> Answer<Manifest> {
+    open.with(|p| Ok(p.manifest().clone()))
+}
+
+#[tauri::command(async)]
+fn rename_project(app: AppHandle, open: State<Open>, title: &str) -> Answer<Manifest> {
+    open.change(|p| {
+        p.rename_project(title)?;
+        recent::remember(&app, p);
+        Ok(())
+    })
 }
 
 #[tauri::command(async)]
@@ -290,6 +299,7 @@ fn main() {
             close_project,
             add_document,
             rename_document,
+            get_manifest,
             rename_project,
             move_documents,
             merge_documents,

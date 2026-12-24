@@ -3,16 +3,20 @@ import { getHTMLFromFragment } from "@tiptap/core";
 import type { Node as Doc } from "@tiptap/pm/model";
 import StarterKit, { type StarterKitOptions } from "@tiptap/starter-kit";
 import { SearchMarks } from "./marks";
+import { SteadyEnter, SteadyUndo } from "./steady";
 
 /** Shared by the ordinary page and the long one, so a text means the same in both. */
 export const starterOptions: Partial<StarterKitOptions> = {
   heading: { levels: [1, 2, 3] },
-  link: { openOnClick: false },
+  // No automatic links: a forgotten space, as in "búið.is", is a typo and not a website.
+  link: { openOnClick: false, autolink: false },
 };
 
 export const extensions: Extensions = [
   StarterKit.configure(starterOptions),
   SearchMarks,
+  SteadyUndo,
+  SteadyEnter,
 ];
 
 /** Without this, two spaces in a row would quietly become one on reopening. */

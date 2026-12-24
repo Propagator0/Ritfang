@@ -54,16 +54,29 @@ export function markAll(editor: Editor, query: string) {
   editor.view.dispatch(editor.state.tr.setMeta(key, query).setMeta("addToHistory", false));
 }
 
-/** Select the next place after the cursor, starting over at the end. */
-export function goToNext(editor: Editor, query: string, fromStart = false) {
-  const all = findAll(editor.state.doc, query);
+/**
+ * Select the next place after the cursor, starting over at the end. `within` keeps it
+ * to one part of the page. Returns false if there is nothing to go to.
+ */
+export function goToNext(
+  editor: Editor,
+  query: string,
+  { fromStart = false, within = { start: 0, end: Infinity } } = {},
+): boolean {
+  const inside = (f: { from: number }) => f.from >= within.start && f.from < within.end;
+  const all = findAll(editor.state.doc, query).filter(inside);
   const after = fromStart ? -1 : editor.state.selection.from;
   const next = all.find((f) => f.from > after) ?? all[0];
-  if (!next) return;
+  if (!next) return false;
   const { tr, doc } = editor.state;
   editor.view.dispatch(tr.setSelection(TextSelection.create(doc, next.from, next.to)));
-  // Put it in the middle of the page, where there is something to read around it.
-  const { node } = editor.view.domAtPos(next.from);
+  center(editor, next.from);
+  return true;
+}
+
+/** Scroll a place to the middle, where there is something to read around it. */
+export function center(editor: Editor, position: number) {
+  const { node } = editor.view.domAtPos(position);
   const element = node instanceof HTMLElement ? node : node.parentElement;
   element?.scrollIntoView({ block: "center" });
 }

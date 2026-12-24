@@ -6,6 +6,6 @@ export default defineConfig({
   clearScreen: false,
   // src-tauri/tauri.conf.json expects the dev server on exactly this port.
   server: { port: 1420, strictPort: true, watch: { ignored: ["**/target/**"] } },
-  build: { target: "es2022" },
+  build: { target: "es2023" },
   test: { environment: "jsdom", include: ["src/**/*.test.ts"] },
 });

@@ -7,7 +7,10 @@ import { when } from "./when";
 interface Props {
   id: string;
   synopsis: string;
-  notes: string;
+  /** null while they are being read. */
+  notes: string | null;
+  /** Changes whenever the texts here come from the disk again. */
+  fresh: number;
   onSynopsis: (text: string) => void;
   onNotes: (text: string) => void;
   /** Goes up when a snapshot is taken from somewhere else. */
@@ -25,7 +28,7 @@ export function Inspector(props: Props) {
     <aside className="inspector" aria-label="Inspector">
       <label htmlFor="synopsis">Synopsis</label>
       <textarea
-        key={`s${props.id}`}
+        key={`s${props.id} ${props.fresh}`}
         id="synopsis"
         defaultValue={props.synopsis}
         placeholder="What happens here, in a line or two"
@@ -33,9 +36,11 @@ export function Inspector(props: Props) {
       />
       <label htmlFor="notes">Notes</label>
       <textarea
-        key={`n${props.id}`}
+        // Until the notes are here you can't type, or that would replace them.
+        key={`n${props.id} ${props.fresh} ${props.notes === null}`}
         id="notes"
-        defaultValue={props.notes}
+        disabled={props.notes === null}
+        defaultValue={props.notes ?? ""}
         placeholder="Anything to remember. This never ends up in the book."
         onChange={(e) => props.onNotes(e.target.value)}
       />

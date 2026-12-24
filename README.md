@@ -40,6 +40,22 @@ says which title belongs to which file.
 Any browser or text editor can open those files. If you edit a document in Kate, close the project in Ritfang first, or
 Ritfang will save its own version over yours.
 
+## Many scenes as one text
+
+Click the project's name at the top of the binder and the whole book is one long
+page. Or pick a few scenes with Ctrl+click or Shift+click, and those are.
+
+Press **Ctrl+1** in a scene to go out to everything around it, and again to come
+back in. The cursor stays at the same word. A click on a scene's faint title goes
+in too. Once you've gone out this way, clicking a chapter shows everything inside
+it, until you come back in.
+
+Every scene is still its own document and saves to its own file. Backspace at the
+start of one does nothing: scenes only become one when you say so. To do that, pick
+them, right-click, and choose Merge. The others go to the trash, still whole.
+
+Ctrl+A selects the scene, and a second time the whole page.
+
 ## Never losing anything
 
 - **Saving** happens by itself, every second while you type.
@@ -63,6 +79,7 @@ Anywhere:
 |---|---|
 | Ctrl+N | New document below this one |
 | Ctrl+Shift+N | New document inside this one |
+| Ctrl+1 | Out to everything around this document as one text, and back in |
 | Ctrl+F | Search the whole project |
 | F9 | Show or hide the binder |
 | F10 | Show or hide the inspector |
@@ -77,6 +94,7 @@ In the binder:
 |---|---|
 | Up, Down | Previous or next document |
 | Right, Left | Open or close what's inside |
+| Shift+Up, Shift+Down | Pick several |
 | Ctrl+Up, Ctrl+Down | Move it up or down |
 | Ctrl+Right, Ctrl+Left | Move it into the one above, or back out |
 | F2, or double-click | Rename |
@@ -108,7 +126,9 @@ src/         what you see (React and TypeScript)
   Workspace.tsx holds everything together: what's open, saving, undo
   Binder.tsx    the tree on the left: clicking, dragging, keys
   tree.ts       the thinking behind it: what would dropping here do?
-  Editor.tsx    the page and its toolbar
+  Editor.tsx    the page for one document, and the toolbar
+  Flow.tsx      the long page for many
+  scenes.ts     what keeps the scenes on it apart, whatever you do
   style.css     colors are at the top
 tests/       a robot that uses the finished app
 packaging/   turns it into an Arch package
@@ -130,6 +150,13 @@ It does that 60 times. To be extra cruel, say how many:
 
 ```sh
 MURDERS=500 cargo test
+```
+
+Another one throws random typing, cutting, pasting and undoing at the long page and
+checks after every move that no scene lost a word it shouldn't have:
+
+```sh
+VITE_ROUNDS=500 npm test
 ```
 
 The robot's instructions are at the top of `tests/robot.py`.

@@ -109,9 +109,32 @@ class App:
                 {"actions": [{"type": "pointer", "id": "m", "actions": actions}]})
         time.sleep(0.15)
 
-    def pick(self, title):
+    def pick(self, title, hold=""):
         x, y, _ = self.row(title)
-        self.mouse((x, y), "down", "up")
+        if not hold:
+            return self.mouse((x, y), "down", "up")
+        # Two devices at once: the key goes down before the click and up after it.
+        wait = {"type": "pause", "duration": 0}
+        keys = [{"type": "keyDown", "value": hold}, wait, wait, wait, {"type": "keyUp", "value": hold}]
+        move = {"type": "pointerMove", "duration": 40, "x": int(x), "y": int(y)}
+        click = [wait, move, {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}, wait]
+        request("POST", f"{self.path}/actions", {"actions": [
+            {"type": "key", "id": "k", "actions": keys},
+            {"type": "pointer", "id": "m", "actions": click}]})
+        time.sleep(0.15)
+
+    def scenes(self):
+        """The titles on the long page. Empty if there's only one document open."""
+        return self.js("return [...document.querySelectorAll('.scene')].map((s) => s.dataset.title)")
+
+    def picked(self):
+        return self.js("""return [...document.querySelectorAll(".row-item[aria-selected=true]")]
+            .map((r) => r.querySelector("span").innerText)""")
+
+    def around_cursor(self):
+        """The text of the paragraph the cursor is in, with | where it is."""
+        return self.js("""const { focusNode: n, focusOffset: at } = getSelection();
+            return n?.nodeType === 3 ? n.data.slice(0, at) + "|" + n.data.slice(at) : null""")
 
     def drag(self, title, to, where="inside", sideways=0, drop=True, wait=0):
         """Drag a row above, inside or below another one."""
@@ -134,9 +157,11 @@ class App:
         self.mouse(tuple(at), "down", "up")
 
     def rows(self):
-        """What the binder shows, each level indented by a dot."""
+        """What the binder shows below the project's own row, each level indented by a dot."""
         return self.js("""return [...document.querySelectorAll(".row-item")].map((r) =>
-            ".".repeat(r.getAttribute("aria-level") - 1) + r.querySelector("span").innerText)""")
+            [r.dataset.id, r.closest(".trash") ? 1 : 2, r]).filter(([id]) => id !== "project")
+            .map(([, top, r]) => ".".repeat(r.getAttribute("aria-level") - top)
+              + r.querySelector("span").innerText)""")
 
     def text(self, css):
         return self.js(f"return document.querySelector({json.dumps(css)})?.innerText ?? ''")
@@ -480,11 +505,194 @@ def story():
     expect(app.js("return document.querySelectorAll('.tools [aria-pressed=true]').length"), 0)
     until(lambda: app.js("return document.querySelectorAll('.inspector li').length") == 3, "three")
 
+    step("the whole book as one text")
+    book = "Kartöfluþjófurinn"
+    order = ["Lokakafli", "Atriði 3", "Atriði 1", "Djúpt", "Kafli 1"]
+    app.pick(book)
+    until(lambda: app.scenes() == order, "every scene")
+    expect("in 5 documents" in app.text(".status"), True)
+    app.shot("11-book")
+    app.click(".scene:nth-child(3) p")
+    app.keys("\ue010")
+    app.keys(" Inni í bókinni.")
+    expect(app.text(".toolbar .name"), "Atriði 1")
+    app.saved()
+    expect(document("Atriði 1"), "<p>Fyrsta atriðið og meira Inni í bókinni.</p>\n")
+    untouched = document("Kafli 1")
+
+    step("backspace and delete can't join scenes")
+    app.keys(DELETE * 30)
+    app.keys("\ue011")
+    app.keys("\ue003" * 30)
+    app.keys("\ue003" * 5, hold=CTRL)
+    app.keys(UP + UP + "\ue010" + DELETE * 30)  # from an empty scene, too
+    app.saved()
+    expect(app.scenes(), order)
+    expect(document("Kafli 1"), untouched)
+    expect(document("Djúpt"), "<p>Hér er djúpt. Glænýtt.</p>\n")
+    expect(document("Atriði 1"), "<p>Fyrsta atriðið og meira Inni í bókinni.</p>\n")
+
+    step("select across scenes, type over it, and undo")
+    everything_before = [document(t) for t in order]
+    app.keys("a", hold=CTRL)
+    app.keys("a", hold=CTRL)
+    app.keys("X")
+    app.saved()
+    expect(document("Lokakafli"), "<p>X</p>\n")
+    # A scene that was empty already isn't written again.
+    expect([document(t).strip() for t in order[1:]], [""] + ["<p></p>"] * 3)
+    app.keys("z", hold=CTRL)
+    app.saved()
+    expect([document(t) for t in order], everything_before)
+
+    step("hop between one scene and the book while still typing")
+    app.pick("Djúpt")
+    for n in range(12):
+        # No waiting for the save: that's the point.
+        until(lambda: len(app.scenes()) == (0 if n % 2 == 0 else 5), "the page to change")
+        app.pick("Djúpt" if n % 2 else book)
+        if n % 2 == 0:
+            until(lambda: len(app.scenes()) == 5, "the book")
+            app.click(".scene:nth-child(4) p")
+        else:
+            until(lambda: not app.scenes(), "one scene")
+            app.click(".page p")
+        app.keys("\ue010")
+        app.keys(f" o{n}")
+        app.pick("Kafli 1" if n % 3 == 0 else "Djúpt" if n % 2 else book)
+        app.pick(book if n % 2 == 0 else "Djúpt")
+    app.pick(book)
+    until(lambda: len(app.scenes()) == 5, "the book")
+    app.saved()
+    expect(document("Djúpt"),
+           "<p>Hér er djúpt. Glænýtt." + "".join(f" o{n}" for n in range(12)) + "</p>\n")
+
+    step("ctrl+1 goes in and out, and the cursor stays at the word")
+    app.click(".scene:nth-child(5) p")
+    app.keys("\ue011" + RIGHT * 5)
+    word = app.around_cursor()
+    app.keys("1", hold=CTRL)
+    until(lambda: not app.scenes(), "only this one")
+    expect((app.picked(), app.around_cursor()), (["Kafli 1"], word))
+    app.keys("1", hold=CTRL)
+    until(lambda: len(app.scenes()) == 5, "the book again")
+    expect((app.picked(), app.around_cursor()), ([book], word))
+    app.keys("æ")
+    app.saved()
+    expect("Það væar" in document("Kafli 1") or "Það æ" in document("Kafli 1"), True)
+    app.keys("z", hold=CTRL)
+    app.pick("Atriði 3")
+    app.keys("1", hold=CTRL)  # out to the book, where we came in from
+    until(lambda: len(app.scenes()) == 5, "the book")
+    app.pick("Lokakafli")  # and now chapters open with everything inside them
+    until(lambda: app.scenes() == order[:4], "the chapter")
+    app.keys("1", hold=CTRL)
+    until(lambda: not app.scenes() and app.picked() == ["Lokakafli"], "only its own text")
+
+    step("kill it on the long page")
+    app.pick("Atriði 1")
+    app.keys("1", hold=CTRL)
+    until(lambda: app.scenes() == order[:4] or len(app.scenes()) == 5, "a long page")
+    shown = app.scenes()
+    app.click(".scene:nth-child(2)")
+    app.click(".scene:nth-child(2) p")
+    app.keys("Ekki tómt lengur")
+    app.saved()
+    app.kill()
+    app = App()
+    app.click(".welcome li button")
+    until(lambda: app.scenes() == shown, "the same page")
+    expect(document("Atriði 3"), "<p>Ekki tómt lengur</p>\n")
+    expect(app.text(".toolbar .name"), "Atriði 3")
+
+    step("pick several, and move and trash them together")
+    app.pick("Kafli 1")
+    app.pick("Atriði 3", hold=CTRL)
+    until(lambda: app.scenes() == ["Atriði 3", "Kafli 1"], "both, in the binder's order")
+    app.shot("12-several")
+    app.pick("Kafli 1", hold=CTRL)
+    until(lambda: app.picked() == ["Atriði 3"], "one again")
+    app.pick("Djúpt", hold=SHIFT)
+    until(lambda: app.scenes() == ["Atriði 3", "Atriði 1", "Djúpt"], "a range")
+    app.drag("Atriði 1", "Kafli 1", "below")
+    on_disk("Lokakafli Kafli 1 Atriði 3 Atriði 1(Djúpt)")
+    until(lambda: app.scenes() == ["Atriði 3", "Atriði 1", "Djúpt"], "still the same page")
+    app.pick("Kafli 1")
+    app.keys("z", hold=CTRL)
+    on_disk("Lokakafli(Atriði 3 Atriði 1(Djúpt)) Kafli 1")
+    app.pick("Atriði 3")
+    app.keys(DOWN, hold=SHIFT)
+    expect(app.picked(), ["Atriði 3", "Atriði 1"])
+    app.keys(DELETE)
+    on_disk("Lokakafli Kafli 1 | Atriði 3 Atriði 1(Djúpt)")
+    app.keys("z", hold=CTRL)
+    on_disk("Lokakafli(Atriði 3 Atriði 1(Djúpt)) Kafli 1")
+
+    step("change the binder while the long page is open")
+    app.pick(book)
+    until(lambda: len(app.scenes()) == 5, "the book")
+    app.click(".scene:nth-child(5) p")
+    app.keys("\ue010")
+    app.keys(" Óvistað.")  # and don't wait
+    app.drag("Kafli 1", "Lokakafli", "above")
+    on_disk("Kafli 1 Lokakafli(Atriði 3 Atriði 1(Djúpt))")
+    until(lambda: app.scenes() == ["Kafli 1", *order[:4]], "the new order")
+    expect("Óvistað." in app.text(".scene"), True)
+    app.drag("Lokakafli", "Trash", "inside")
+    until(lambda: app.js("return document.querySelector('.title')?.value") == "Kafli 1", "what's left")
+    app.pick("Kafli 1")
+    app.keys("zz", hold=CTRL)
+    on_disk("Lokakafli(Atriði 3 Atriði 1(Djúpt)) Kafli 1")
+
+    step("merge")
+    app.pick("Atriði 3")
+    app.pick("Djúpt", hold=CTRL)
+    parts = [document(t) for t in ["Atriði 3", "Djúpt"]]
+    app.menu("Djúpt", "Merge 2 documents")
+    app.shot("13-merge")
+    app.click("dialog button:not(.primary)")
+    on_disk("Lokakafli(Atriði 3 Atriði 1) Kafli 1 | Djúpt")
+    expect(document("Atriði 3"), "".join(parts))
+    until(lambda: "o11" in app.text(".page"), "the merged text")
+    until(lambda: "Before merging" in app.text(".inspector"), "a snapshot")
+    app.menu("Kafli 1", "New document below")
+    until(lambda: app.js("return document.activeElement.value") == "Untitled", "the new title")
+    app.keys("Djúpt 2" + ENTER)
+
+    step("go back to a snapshot from the long page")
+    app.pick(book)
+    until(lambda: len(app.scenes()) == 5, "the book")
+    app.click(".scene:nth-child(2) p")
+    until(lambda: "Before merging" in app.text(".inspector"), "its snapshots")
+    others = [document(t) for t in ["Lokakafli", "Atriði 1", "Kafli 1"]]
+    app.click(".inspector li button")
+    app.click("dialog .row button:nth-child(2)")
+    until(lambda: document("Atriði 3") == parts[0], "the old text")
+    until(lambda: app.text(".scene:nth-child(2)").strip() == "Ekki tómt lengur", "it on the page")
+    expect(len(app.scenes()), 5)
+    expect([document(t) for t in ["Lokakafli", "Atriði 1", "Kafli 1"]], others)
+
+    step("notes follow the cursor")
+    app.click("#notes")
+    app.keys("minnispunktur")  # and off to another scene right away
+    app.click(".scene:nth-child(3) p")
+    until(lambda: app.js("return document.querySelector('#notes').value") == "", "its own notes")
+    app.click(".scene:nth-child(2) p")
+    until(lambda: app.js("return document.querySelector('#notes').value").endswith("minnispunktur"), "them")
+
+    step("rename the project")
+    app.pick(book)
+    app.keys(F2)
+    app.keys("Dósin" + ENTER)
+    until(lambda: json.loads((FOLDER / "project.json").read_text())["title"] == "Dósin", "the name")
+    until(lambda: app.text(".binder h1") == "Dósin", "it at the top")
+
     step("open a backup as a copy")
+    good = document("Kafli 1")
     app.click(".binder footer .link:nth-child(2)")
     app.click("dialog .row button:nth-child(2)")
     until(lambda: len(list(home.glob(".local/share/*/backups/*/*.zip"))) > 1, "backups")
-    app.shot("11-backups")
+    app.shot("14-backups")
     app.click("dialog .backups button")
     until(lambda: "backup 20" in app.text(".binder h1"), "the copy")
     expect(app.js("return document.querySelector('.binder').scrollWidth"
@@ -501,9 +709,9 @@ def story():
     step("look at both themes")
     app.pick("Kafli 1")
     until(lambda: "Tína" in app.text(".page"), "chapter 1")
-    app.shot("12-first-theme")
+    app.shot("15-first-theme")
     app.click("[title='Light or dark']")
-    app.shot("13-second-theme")
+    app.shot("16-second-theme")
     app.kill()
 
 

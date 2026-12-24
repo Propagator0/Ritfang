@@ -1,8 +1,8 @@
 import type { Editor as TipTap } from "@tiptap/react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
-import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { Icon, type IconName } from "./Icon";
-import { goToNext, markAll } from "./marks";
+import { center, goToNext, markAll } from "./marks";
 import { countWords, extensions, parseOptions, toHtml } from "./html";
 
 interface Props {
@@ -12,8 +12,8 @@ interface Props {
   focus: boolean;
   /** Search words to light up. */
   query: string;
-  /** Open at the first of them, and not where you left off. */
-  jump: boolean;
+  /** Open at the first place with these words, and not where you left off. */
+  jump: string;
   /** What stands at the two ends of the toolbar. */
   before: ReactNode;
   after: ReactNode;
@@ -25,8 +25,12 @@ interface Props {
 
 const words = (editor: TipTap) => countWords(editor.getText({ blockSeparator: "\n" }));
 
-/** Where you were in each document, until you close Ritfang. */
-const whereYouWere = new Map<string, { cursor: number; scroll: number }>();
+/**
+ * Where you were in each document, until you close Ritfang. The long page writes
+ * here too, so you can go in and out and still be at the same word. It can't say how
+ * far down that is on an ordinary page, so then `scroll` is null.
+ */
+export const whereYouWere = new Map<string, { cursor: number; scroll: number | null }>();
 
 export function Editor(props: Props) {
   const { id, html, focus, query, title, onReady, onChange, onWords } = props;
@@ -56,8 +60,9 @@ export function Editor(props: Props) {
     editor.commands.setTextSelection(cursor);
     if (focus) editor.view.focus();
     const page = scroller.current!;
-    page.scrollTop = before?.scroll ?? page.scrollHeight;
-    if (props.jump) goToNext(editor, query, true);
+    if (before?.scroll === null) center(editor, cursor);
+    else page.scrollTop = before?.scroll ?? page.scrollHeight;
+    if (props.jump) goToNext(editor, props.jump, { fromStart: true });
     return () => {
       onReady(null);
       whereYouWere.set(id, { cursor: editor.state.selection.head, scroll: page.scrollTop });
@@ -68,15 +73,30 @@ export function Editor(props: Props) {
   useEffect(() => markAll(editor, query), [editor, query]);
 
   return (
+    <Frame editor={editor} scroller={scroller} before={props.before} after={props.after}>
+      {title}
+      <EditorContent editor={editor} />
+    </Frame>
+  );
+}
+
+/** The toolbar, and below it the part that scrolls. */
+export function Frame(props: {
+  editor: TipTap;
+  scroller: RefObject<HTMLDivElement | null>;
+  before: ReactNode;
+  after: ReactNode;
+  children: ReactNode;
+}) {
+  return (
     <>
       <div className="toolbar">
         {props.before}
-        <Tools editor={editor} />
+        <Tools editor={props.editor} />
         {props.after}
       </div>
-      <div className="scroll" ref={scroller}>
-        {title}
-        <EditorContent editor={editor} />
+      <div className="scroll" ref={props.scroller}>
+        {props.children}
       </div>
     </>
   );

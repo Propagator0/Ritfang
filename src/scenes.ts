@@ -26,6 +26,7 @@ import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import { parseOptions, starterOptions, toHtml } from "./html";
 import { SearchMarks } from "./marks";
+import { SteadyEnter, SteadyUndo } from "./steady";
 
 export interface SceneText {
   id: string;
@@ -298,6 +299,8 @@ export const flowExtensions: Extensions = [
   Page,
   Scene,
   SearchMarks,
+  SteadyUndo,
+  SteadyEnter,
   Extension.create({ name: "seams", priority: 1000, addProseMirrorPlugins: () => [seams(), titles()] }),
   Extension.create({ name: "lastWord", priority: 1, addProseMirrorPlugins: () => [lastWord()] }),
 ];

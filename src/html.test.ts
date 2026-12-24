@@ -28,6 +28,15 @@ test("line breaks survive when code becomes ordinary text", () => {
   expect(toHtml(editor.state.doc)).toBe("<p>eitt<br>  tvö</p>\n<p>þrjú</p>\n");
 });
 
+test("enter over part of a list and what follows deletes it and starts a new line", () => {
+  const editor = new Editor({ extensions, content: "<ul><li><p>eitt</p></li><li><p>tvö</p></li></ul><p>þrjú</p>", parseOptions });
+  editor.commands.setTextSelection({ from: 5, to: 20 });
+  editor.view.someProp("handleKeyDown", (f) =>
+    f(editor.view, new KeyboardEvent("keydown", { key: "Enter" })),
+  );
+  expect(htmlToText(toHtml(editor.state.doc))).toBe("ei\njú");
+});
+
 test("counts words the way a writer would", () => {
   expect(countWords("")).toBe(0);
   expect(countWords("  Það var — einu sinni …\nKartafla don't ")).toBe(6);
@@ -49,7 +58,7 @@ test("search marks never touch the text, and next goes round", () => {
   expect(editor.view.dom.querySelectorAll(".found").length).toBe(2);
   expect(toHtml(editor.state.doc)).toBe(before);
   const at = [true, false, false].map((fresh) => {
-    goToNext(editor, "x", fresh);
+    goToNext(editor, "x", { fromStart: fresh });
     return editor.state.selection.from;
   });
   expect(at).toEqual([1, 6, 1]);

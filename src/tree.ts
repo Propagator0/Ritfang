@@ -4,6 +4,10 @@
 import type { Manifest, Node, Place } from "./api";
 
 export const TRASH = "trash";
+/** The project itself, at the top of the binder. Picking it shows the whole book. */
+export const PROJECT = "project";
+/** In the set of open rows, this means the project's row is closed. */
+export const PROJECT_CLOSED = "project-closed";
 
 /** One visible line in the binder. */
 export interface Row {
@@ -21,9 +25,22 @@ export interface Row {
   trail: boolean[];
 }
 
-/** The tree flattened into the lines you see. Closed nodes hide what's inside. */
+/** The project's own line, and below it the tree flattened into the lines you see.
+ * Closed nodes hide what's inside. */
 export function binderRows(manifest: Manifest, open: ReadonlySet<string>): Row[] {
-  return flatten(manifest.binder, open, 0, null, false, []);
+  const hasChildren = manifest.binder.length > 0;
+  const top: Row = {
+    id: PROJECT,
+    title: manifest.title,
+    depth: 0,
+    parent: null,
+    hasChildren,
+    open: hasChildren && !open.has(PROJECT_CLOSED),
+    inTrash: false,
+    last: true,
+    trail: [],
+  };
+  return top.open ? [top, ...flatten(manifest.binder, open, 1, PROJECT, false, [])] : [top];
 }
 
 /** The trash's own line, and what's in it if it is open. */
@@ -69,8 +86,7 @@ function flatten(
       trail,
     };
     if (!isOpen) return [row];
-    const below = depth ? [...trail, !last] : trail; // the top level has no lines
-    return [row, ...flatten(children, open, depth + 1, n.id, inTrash, below)];
+    return [row, ...flatten(children, open, depth + 1, n.id, inTrash, [...trail, !last])];
   });
 }
 
@@ -97,23 +113,90 @@ export function idsIn(node: Node): string[] {
   return [node.id, ...(node.children ?? []).flatMap(idsIn)];
 }
 
+const everyId = (nodes: Node[]) => nodes.flatMap(idsIn);
+
+/** The same ids, in the order of the binder. */
+export function inOrder(manifest: Manifest, ids: Iterable<string>): string[] {
+  const wanted = new Set(ids);
+  return everyId(manifest.binder).filter((id) => wanted.has(id));
+}
+
+/**
+ * Which documents belong on the page when these are picked in the binder?
+ *
+ * One is just itself, or with everything inside it if `flow` is on. The project is
+ * always everything. When you pick several, each brings what's inside it, unless
+ * you picked something in there yourself: then it's exactly what you picked.
+ */
+export function pageFor(manifest: Manifest, picked: string[], flow: boolean): string[] {
+  if (picked.includes(PROJECT)) return everyId(manifest.binder);
+  if (picked.length === 1) {
+    const node = findNode(manifest, picked[0]!);
+    return !node ? [] : flow ? idsIn(node) : [node.id];
+  }
+  const all = picked.flatMap((id) => {
+    const node = findNode(manifest, id);
+    if (!node) return [];
+    const inside = idsIn(node);
+    return inside.some((i) => i !== id && picked.includes(i)) ? [id] : inside;
+  });
+  return inOrder(manifest, all);
+}
+
+/** Drop what is inside something else on the list, because it comes along anyway. */
+export function outermost(manifest: Manifest, ids: string[]): string[] {
+  const inside = new Set(
+    ids.flatMap((id) => {
+      const node = findNode(manifest, id);
+      return node ? idsIn(node).slice(1) : [];
+    }),
+  );
+  return inOrder(manifest, ids).filter((id) => !inside.has(id));
+}
+
+/** The rows from one to another, whichever comes first, without the project's own. */
+export function rowsBetween(rows: Row[], from: string, to: string): string[] {
+  const [a, b] = [from, to].map((id) => rows.findIndex((r) => r.id === id));
+  if (a === undefined || b === undefined || a < 0 || b < 0) return [to];
+  return rows
+    .slice(Math.min(a, b), Math.max(a, b) + 1)
+    .map((r) => r.id)
+    .filter((id) => id !== PROJECT);
+}
+
+/** A node's parent, the sibling before it, and all siblings after it. */
 function family(manifest: Manifest, id: string) {
   const path = pathTo(manifest.binder, id);
   if (!path.length) return null;
   const parent = path.at(-2);
   const siblings = parent?.children ?? manifest.binder;
   const index = siblings.findIndex((n) => n.id === id);
-  return { parent, before: siblings[index - 1], after: siblings[index + 1] };
+  return { parent, before: siblings[index - 1], after: siblings.slice(index + 1) };
 }
 
-/** Words for where a node is now, so it can be put back there. Null if it isn't in the binder. */
-export function placeOf(manifest: Manifest, id: string): Place | null {
-  const f = family(manifest, id);
-  if (!f) return null;
-  if (f.before) return { after: f.before.id };
-  if (f.after) return { before: f.after.id };
-  return f.parent ? { inside: f.parent.id } : "end";
+/** Something and where it goes. */
+export interface Step {
+  id: string;
+  place: Place;
 }
+
+/**
+ * Words for where these are now, so they can be put back there, one after the other
+ * in this order. The one before may be on the list itself, because by then it's
+ * back already. The one after may not. Leaves out what isn't in the binder.
+ */
+export function placesOf(manifest: Manifest, ids: string[]): Step[] {
+  return ids.flatMap((id): Step[] => {
+    const f = family(manifest, id);
+    if (!f) return [];
+    if (f.before) return [{ id, place: { after: f.before.id } }];
+    const next = f.after.find((n) => !ids.includes(n.id));
+    if (next) return [{ id, place: { before: next.id } }];
+    return [{ id, place: f.parent ? { inside: f.parent.id } : "end" }];
+  });
+}
+
+export const isInBinder = (m: Manifest, id: string) => pathTo(m.binder, id).length > 0;
 
 /** Where Ctrl+arrow moves a node. Null if it can't go that way. */
 export function step(manifest: Manifest, id: string, key: string): Place | null {
@@ -123,7 +206,7 @@ export function step(manifest: Manifest, id: string, key: string): Place | null 
     case "ArrowUp":
       return f.before ? { before: f.before.id } : null;
     case "ArrowDown":
-      return f.after ? { after: f.after.id } : null;
+      return f.after[0] ? { after: f.after[0].id } : null;
     case "ArrowRight":
       return f.before ? { inside: f.before.id } : null;
     case "ArrowLeft":
@@ -133,13 +216,13 @@ export function step(manifest: Manifest, id: string, key: string): Place | null 
   }
 }
 
-/** What to show when `id` disappears: the next line, or else the one above. */
-export function neighbor(rows: Row[], id: string): string | null {
-  const at = rows.findIndex((r) => r.id === id);
+/** What to show when these disappear: the next line, or else the one above. */
+export function neighbor(rows: Row[], gone: string[]): string | null {
+  const at = rows.findIndex((r) => gone.includes(r.id));
   if (at < 0) return null;
-  const depth = rows[at]!.depth;
-  const next = rows.slice(at + 1).find((r) => r.depth <= depth);
-  return next?.id ?? rows[at - 1]?.id ?? null;
+  const stays = (r: Row) => r.id !== PROJECT && !gone.includes(r.id);
+  const next = rows.slice(at).find((r) => stays(r) && r.depth <= rows[at]!.depth);
+  return (next ?? rows.slice(0, at).findLast(stays))?.id ?? null;
 }
 
 export interface Drop {
@@ -161,7 +244,7 @@ export interface Drop {
  * @param index  the row under the mouse; rows.length means below them all
  * @param y      how far down that row, from 0 to 1
  * @param level  how deep the mouse is asking for
- * @param moving the dragged node and everything inside it
+ * @param moving the dragged nodes and everything inside them
  */
 export function dropAt(
   rows: Row[],
@@ -172,20 +255,28 @@ export function dropAt(
 ): Drop | null {
   const row = rows[index];
   if (row && y > 0.25 && y < 0.75) {
-    return moving.has(row.id) ? null : { place: { inside: row.id }, into: row.id };
+    if (moving.has(row.id)) return null;
+    return { place: row.id === PROJECT ? "end" : { inside: row.id }, into: row.id };
   }
-  const gap = row && y >= 0.75 ? index + 1 : index;
+  // Nothing goes above the project's own row.
+  const gap = Math.max(1, row && y >= 0.75 ? index + 1 : index);
   const above = rows[gap - 1];
   const below = rows[gap];
 
   // Inside the thing being dragged there's nowhere to go.
   if (below && moving.has(below.id) && above && moving.has(above.id)) return null;
 
-  const shallowest = below?.depth ?? 0;
+  const shallowest = below?.depth ?? 1;
   let deepest = Math.max(shallowest, above?.depth ?? 0);
   if (above && moving.has(above.id)) {
-    // Right under the dragged thing: no deeper than the thing itself.
-    deepest = Math.max(shallowest, Math.min(...rows.filter((r) => moving.has(r.id)).map((r) => r.depth)));
+    // Right under something dragged: no deeper than that thing itself.
+    let top = above;
+    for (;;) {
+      const parent = rows.find((r) => r.id === top.parent);
+      if (!parent || !moving.has(parent.id)) break;
+      top = parent;
+    }
+    deepest = Math.max(shallowest, top.depth);
   }
   const depth = Math.min(Math.max(level, shallowest), deepest);
   const line = { gap, depth };
@@ -197,5 +288,5 @@ export function dropAt(
     const parent: string | null = anchor.parent;
     anchor = rows.find((r) => r.id === parent);
   }
-  return { place: anchor ? { after: anchor.id } : "end", line };
+  return { place: anchor && anchor.id !== PROJECT ? { after: anchor.id } : "end", line };
 }
