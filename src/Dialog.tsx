@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 interface Props {
   title: string;
@@ -6,8 +6,10 @@ interface Props {
   /** The safe way out. It has the cursor, and Escape does the same. */
   stay: string;
   go: string;
+  /** Offer never to ask this again. */
+  hush?: boolean;
   onStay: () => void;
-  onGo: () => void;
+  onGo: (hush: boolean) => void;
 }
 
 /** The box itself. It opens as soon as it appears, and Escape closes it. */
@@ -28,16 +30,23 @@ export function Modal(props: { wide?: boolean; onClose: () => void; children: Re
   );
 }
 
-export function Dialog({ title, children, stay, go, onStay, onGo }: Props) {
+export function Dialog({ title, children, stay, go, hush, onStay, onGo }: Props) {
+  const [quiet, setQuiet] = useState(false);
   return (
     <Modal onClose={onStay}>
       <h2>{title}</h2>
       {children}
+      {hush && (
+        <label className="check">
+          <input type="checkbox" checked={quiet} onChange={(e) => setQuiet(e.target.checked)} />
+          Don't show this again
+        </label>
+      )}
       <div className="row">
         <button className="primary" onClick={onStay}>
           {stay}
         </button>
-        <button onClick={onGo}>{go}</button>
+        <button onClick={() => onGo(quiet)}>{go}</button>
       </div>
     </Modal>
   );

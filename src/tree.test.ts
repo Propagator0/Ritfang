@@ -117,11 +117,13 @@ test("who to show when something disappears", () => {
 });
 
 test("what belongs on the page", () => {
-  const page = (picked: string[], flow = false) => pageFor(manifest, picked, flow).join("");
+  const page = (picked: string[], flow = false, ...hidden: string[]) =>
+    pageFor(manifest, picked, flow, new Set(hidden)).join("");
   expect(page(["a"])).toBe("a");
   expect(page(["a"], true)).toBe("abcd");
   expect(page(["b"], true)).toBe("b");
-  expect(page([PROJECT])).toBe("abcde");
+  expect(page([PROJECT], true)).toBe("abcde");
+  expect(page([PROJECT])).toBe(""); // the overview has no text on it
   // Several, in binder order whatever order you clicked in.
   expect(page(["e", "b"])).toBe("be");
   expect(page(["e", "c"])).toBe("cde");
@@ -129,6 +131,34 @@ test("what belongs on the page", () => {
   expect(page(["a", "d"])).toBe("ad");
   expect(page(["x"], true)).toBe("xy");
   expect(page(["gone"])).toBe("");
+
+  // The eye takes something out, with all that's in it, unless you point right at it.
+  expect(page([PROJECT], true, "b")).toBe("acde");
+  expect(page([PROJECT], true, "c")).toBe("abe");
+  expect(page([PROJECT], true, "a", "e")).toBe("");
+  expect(page(["a"], true, "c")).toBe("ab");
+  expect(page(["c"], true, "a", "c")).toBe("cd");
+  expect(page(["c", "e"], true, "c", "d")).toBe("ce");
+});
+
+test("colors and eyes reach down to what's inside", () => {
+  const paint = (n: Node): Node => ({
+    ...n,
+    children: n.children?.map(paint),
+    ...(n.id === "a" ? { color: "blue" as const, color_inside: true } : {}),
+    ...(n.id === "c" ? { color: "red" as const } : {}),
+  });
+  const painted = { ...manifest, binder: manifest.binder.map(paint) };
+  const all = binderRows(painted, new Set(["a", "c"]), new Set(["c"]));
+  const look = (id: string) => {
+    const { color, weak, hidden } = all.find((r) => r.id === id)!;
+    return [color, !!weak, hidden];
+  };
+  expect(look("a")).toEqual(["blue", false, undefined]);
+  expect(look("b")).toEqual(["blue", true, undefined]);
+  expect(look("c")).toEqual(["red", false, "itself"]);
+  expect(look("d")).toEqual([undefined, false, "along"]);
+  expect(look("e")).toEqual([undefined, false, undefined]);
 });
 
 test("picking a range, and what comes along by itself", () => {

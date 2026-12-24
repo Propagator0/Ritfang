@@ -20,7 +20,7 @@ mod tree;
 
 pub use backups::{Backup, restore_backup};
 pub use error::{Error, Result};
-pub use project::{Kind, Manifest, Node, NodeId, Project, Trashed};
+pub use project::{Color, Kind, Manifest, Node, NodeId, Project, Status, Trashed};
 pub use search::Found;
 pub use snapshots::Snapshot;
 pub use tree::Place;

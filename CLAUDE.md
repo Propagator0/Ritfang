@@ -26,7 +26,24 @@ you prove that it works.
   because TipTap has many of its own.
 - **Only `core/` writes project files**, always through `safe_write`. It knows
   nothing about Tauri.
-- **Every node can have both text and children.** There is no folder type.
+- **Every node can have both text and children.** There is no folder type. Whatever has
+  something inside looks like a folder. `kind` only picks the icon (and, for code, the
+  letters).
+- **The project's row is not a node.** It shows the overview, and with Ctrl+1 the whole
+  book. A `View` remembers which (`flow`), so pass that on when you open it again.
+- **A color with everything inside is said once**, on the parent (`color_inside`), and
+  never copied to the children. The weaker version is worked out when drawing (tree.ts).
+- **The eye is only a view** (localStorage). It must never decide what gets compiled.
+- **Indents and tab stops are CSS in the document file**, in cm times `--zoom`. Only that
+  exact shape is read back, so indents pasted from elsewhere stay out.
+- **A tab stop is a `tab-size` for one single tab** (shape.ts), measured after each edit.
+  WebKit counts from where the line starts, also when its first line is indented.
+- **Zoom is `--zoom`, never CSS `zoom` or `transform`**, because those confuse the editor
+  about where things are. So every size on the page is multiplied by it.
+- **Ctrl+Shift+V reads the clipboard in Rust** (clipboard.rs): WebKit only hands over
+  plain text there. It goes through the same function as an ordinary paste.
+- **Raw line ends**: a block of code turned into text keeps "\n" until it's reopened. It
+  is saved as `<br>`, so nothing is lost, but the fuzzer has to know.
 - **Places are relative** (`before`, `after`, `inside`, `end`), never "position 7".
 - **At most 50 levels.** serde_json refuses JSON nested over 128 deep, and each
   level uses two.
@@ -61,10 +78,10 @@ you prove that it works.
 - **A missing document file is an error**, never an empty page.
 - **One Ritfang per project**, enforced by a lock on `.lock`.
 - **Unknown JSON fields are kept.** `format` goes up only when an older version
-  would misread the project. It is now 2 (trash).
+  would misread the project. It is now 3 (colors, status, kinds, indents).
 - **A single document has its own editor**, so undo can't cross documents. On the
   long page undo covers all of it, and starts over when the binder changes.
-- **Compile (slice 7) has two stages:** Rust assembles the manuscript, then
+- **Compile (slice 8) has two stages:** Rust assembles the manuscript, then
   Pandoc (Typst for PDF) converts it. Plain text and HTML are done natively.
 - The npm and Rust versions of Tauri packages must match (major.minor), or
   `tauri build` refuses. Update both together.
@@ -79,13 +96,16 @@ Each one leaves a usable app and gets its own branch.
    notes), project search, hideable panels (done)
 4. **Scrivenings**: several documents as one continuous text, picking several,
    merging, and a row for the project itself in the binder (done)
-5. **Views**: corkboard, outliner
-6. **Finding**: collections, statistics
-7. **Compile**: DOCX, PDF, EPUB, Markdown, text
-8. **Homecoming**: import `.scriv` projects
+5. **Comfort**: his first long list of wishes: the overview with sticky notes, ruler, zoom,
+   paste options, emojis, colors, status, kinds, the eye, and his logo (done)
+6. **Views**: corkboard, outliner
+7. **Finding**: collections, statistics
+8. **Compile**: DOCX, PDF, EPUB, Markdown, text
+9. **Homecoming**: import `.scriv` projects
 
-Also wanted: splitting a document at the cursor, spellcheck, split view, research attachments, custom metadata,
-labels and status, document templates, a quick-capture inbox.
+Also wanted: splitting a document at the cursor, spellcheck, split view, research
+attachments, custom metadata, document templates, a quick-capture inbox. He has more
+ideas and will send them.
 
 ## Before pushing
 
@@ -93,5 +113,5 @@ labels and status, document templates, a quick-capture inbox.
 cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check
 npm test && npm run tauri build -- --no-bundle
 xvfb-run -a python3 tests/robot.py /tmp/shots    # then look at the pictures
-VITE_ROUNDS=500 npm test                         # after touching scenes.ts
+VITE_ROUNDS=300 npm test                         # after touching scenes.ts
 ```

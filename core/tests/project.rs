@@ -97,8 +97,8 @@ fn newer_projects_are_refused_and_unknown_fields_are_kept() {
     let text = fs::read_to_string(&json).unwrap();
     assert!(text.contains("\"mood\": \"wet\""), "{text}");
 
-    fs::write(&json, text.replace("\"format\": 2", "\"format\": 3")).unwrap();
-    assert!(matches!(Project::open(&folder), Err(Error::TooNew(3))));
+    fs::write(&json, text.replace("\"format\": 3", "\"format\": 4")).unwrap();
+    assert!(matches!(Project::open(&folder), Err(Error::TooNew(4))));
     assert!(matches!(Project::open(dir.path()), Err(Error::NotAProject(_))));
 }
 
@@ -120,5 +120,5 @@ fn a_project_from_the_first_version_still_opens() {
     let a = p.manifest().binder[0].id;
     assert_eq!(p.read_document(a).unwrap(), "<p>gamalt</p>");
     p.rename(a, "B").unwrap();
-    assert_eq!(p.manifest().format, 2);
+    assert_eq!(p.manifest().format, 3);
 }

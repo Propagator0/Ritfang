@@ -1,5 +1,6 @@
 import { open as pick } from "@tauri-apps/plugin-dialog";
 import { type FormEvent, useEffect, useState } from "react";
+import logo from "../branding/logo.svg?raw";
 import * as api from "./api";
 
 export function Welcome({ onOpen }: { onOpen: (project: api.Project) => void }) {
@@ -54,7 +55,7 @@ export function Welcome({ onOpen }: { onOpen: (project: api.Project) => void }) 
 
   return (
     <main className="welcome">
-      <h1>Ritfang</h1>
+      <h1 aria-label="Ritfang" dangerouslySetInnerHTML={{ __html: logo }} />
 
       <form onSubmit={create}>
         <label htmlFor="title">New project</label>

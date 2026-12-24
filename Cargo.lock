@@ -2412,8 +2412,9 @@ dependencies = [
 
 [[package]]
 name = "ritfang"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
+ "gtk",
  "ritfang-core",
  "serde",
  "serde_json",
@@ -2424,7 +2425,7 @@ dependencies = [
 
 [[package]]
 name = "ritfang-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "crc32fast",
  "jiff",

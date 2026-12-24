@@ -20,7 +20,7 @@ pub struct Found {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Snippet {
-    /// "text", "synopsis" or "notes"
+    /// "text", "synopsis", "sticky" or "notes"
     pub place: &'static str,
     pub before: String,
     pub hit: String,
@@ -28,8 +28,8 @@ pub struct Snippet {
 }
 
 impl Project {
-    /// Every document in the binder with `query` in its title, text, synopsis or
-    /// notes, in binder order. Capitals don't matter; accents do, because in
+    /// Every document in the binder with `query` in its title, text, synopsis,
+    /// sticky note or notes, in binder order. Capitals don't matter; accents do, because in
     /// Icelandic "sýna" and "sina" are different words.
     pub fn search(&self, query: &str) -> Vec<Found> {
         let query: Vec<char> = query.trim().chars().map(lower).collect();
@@ -50,6 +50,7 @@ impl Project {
             let (count, in_text) = look(&text, query, "text");
             let snippet = in_text
                 .or_else(|| look(&node.synopsis, query, "synopsis").1)
+                .or_else(|| look(&node.sticky, query, "sticky").1)
                 .or_else(|| look(&notes, query, "notes").1);
             if in_title || snippet.is_some() {
                 let title = node.title.clone();

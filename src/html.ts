@@ -1,9 +1,11 @@
 import type { Extensions } from "@tiptap/core";
-import { getHTMLFromFragment } from "@tiptap/core";
-import type { Node as Doc } from "@tiptap/pm/model";
+import { getHTMLFromFragment, getSchema } from "@tiptap/core";
+import { DOMParser as Parser, type Node as Doc } from "@tiptap/pm/model";
 import StarterKit, { type StarterKitOptions } from "@tiptap/starter-kit";
 import { SearchMarks } from "./marks";
+import { Shapes } from "./shape";
 import { SteadyEnter, SteadyUndo } from "./steady";
+import { TidyPaste } from "./tidy";
 
 /** Shared by the ordinary page and the long one, so a text means the same in both. */
 export const starterOptions: Partial<StarterKitOptions> = {
@@ -12,15 +14,30 @@ export const starterOptions: Partial<StarterKitOptions> = {
   link: { openOnClick: false, autolink: false },
 };
 
-export const extensions: Extensions = [
-  StarterKit.configure(starterOptions),
+export const sharedExtensions: Extensions = [
   SearchMarks,
+  Shapes,
+  TidyPaste,
   SteadyUndo,
   SteadyEnter,
 ];
 
+export const extensions: Extensions = [StarterKit.configure(starterOptions), ...sharedExtensions];
+
 /** Without this, two spaces in a row would quietly become one on reopening. */
 export const parseOptions = { preserveWhitespace: true } as const;
+
+/** Read HTML into an empty page or scene. TipTap can do this too, but throws away a
+ * line that has nothing in it, even in a block of code. */
+export function readInto(topNode: Doc, html: string) {
+  const { body } = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html");
+  return Parser.fromSchema(topNode.type.schema).parse(body, { ...parseOptions, topNode }).toJSON();
+}
+
+const schema = getSchema(extensions);
+
+/** What an editor needs to open a document file. */
+export const openHtml = (html: string) => readInto(schema.topNodeType.create(), html);
 
 /** The HTML for a document file: one paragraph per line, so it reads well in Kate. */
 export function toHtml(doc: Doc): string {

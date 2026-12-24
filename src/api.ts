@@ -3,17 +3,28 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
+export type Kind = "text" | "code" | "research" | "person" | "place" | "idea";
+export type Color = "red" | "orange" | "yellow" | "green" | "teal" | "blue" | "purple" | "pink";
+export type Status = "draft" | "first-draft" | "revised" | "done";
+
 export interface Node {
   id: string;
   title: string;
-  kind: "text" | "research";
+  kind: Kind;
   synopsis?: string;
+  /** The note stuck to it in the overview. */
+  sticky?: string;
+  color?: Color;
+  /** What's inside gets a weaker version of the color. */
+  color_inside?: boolean;
+  status?: Status;
   children?: Node[];
 }
 
 export interface Manifest {
   id: string;
   title: string;
+  sticky?: string;
   binder: Node[];
   trash?: { node: Node }[];
 }
@@ -45,7 +56,7 @@ export interface Found {
   /** How many times it's in the text itself. */
   count: number;
   snippet: null | {
-    place: "text" | "synopsis" | "notes";
+    place: "text" | "synopsis" | "sticky" | "notes";
     before: string;
     hit: string;
     after: string;
@@ -90,6 +101,14 @@ export const writeDocument = (id: string, html: string) =>
   invoke<void>("write_document", { id, html });
 export const setSynopsis = (id: string, text: string) =>
   invoke<Manifest>("set_synopsis", { id, text });
+/** null is the project itself. */
+export const setSticky = (id: string | null, text: string) =>
+  invoke<Manifest>("set_sticky", { id, text });
+export const setKind = (ids: string[], kind: Kind) => invoke<Manifest>("set_kind", { ids, kind });
+export const setStatus = (ids: string[], status: Status | null) =>
+  invoke<Manifest>("set_status", { ids, status });
+export const setColor = (ids: string[], color: Color | null, inside: boolean) =>
+  invoke<Manifest>("set_color", { ids, color, inside });
 export const readNotes = (id: string) => invoke<string>("read_notes", { id });
 export const writeNotes = (id: string, text: string) => invoke<void>("write_notes", { id, text });
 export const search = (query: string) => invoke<Found[]>("search", { query });
@@ -110,3 +129,10 @@ export const setBackupFolder = (folder: string) =>
 export const showBackupFolder = () => invoke<void>("show_backup_folder");
 export const restoreBackup = (file: string, parent: string) =>
   invoke<string>("restore_backup", { file, parent });
+
+/** What you copied last, with and without its formatting. */
+export interface Copied {
+  text: string | null;
+  html: string | null;
+}
+export const readClipboard = () => invoke<Copied>("read_clipboard");

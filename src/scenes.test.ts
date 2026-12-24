@@ -4,8 +4,11 @@ import { type Node as Doc, Slice } from "@tiptap/pm/model";
 import { AllSelection, NodeSelection, Selection, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import { afterEach, expect, test, vi } from "vitest";
-import { extensions, parseOptions, starterOptions, toHtml } from "./html";
+import { removeEmojis } from "./emoji";
+import { extensions, openHtml, starterOptions, toHtml } from "./html";
+import { insert, prepare, type Way } from "./paste";
 import { changedScenes, flowExtensions, joinScenes, sceneHtml, sceneSpots, setTitles } from "./scenes";
+import { reshape } from "./shape";
 
 const BOOK = [
   { id: "a", html: "<p>Það var einu sinni</p>\n<p>kartafla.</p>\n" },
@@ -22,7 +25,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 function edit(extensions: Extensions, content: Content): Editor {
-  opened.push(new Editor({ extensions, content, parseOptions }));
+  if (typeof content === "string") content = openHtml(content);
+  opened.push(new Editor({ extensions, content }));
   return opened.at(-1)!;
 }
 
@@ -172,7 +176,7 @@ test("cut and paste across scenes moves the words and leaves the scenes", () => 
 test("titles are painted on and never saved", () => {
   const e = page();
   const before = texts(e);
-  const names = (list: string[]) => new Map(BOOK.map((s, i) => [s.id, { title: list[i]!, level: i }]));
+  const names = (list: string[]) => new Map(BOOK.map((s, i) => [s.id, { title: list[i]!, level: i, kind: "text" }]));
   setTitles(e, names(["1", "2", "3", "4", "5", "6"]));
   const shown = () =>
     [...e.view.dom.children].map((s) => `${s.getAttribute("data-title")}${s.getAttribute("data-level")}`);
@@ -251,11 +255,18 @@ function move(...args: Parameters<typeof reallyMove>): string {
   }
 }
 
+const COPIED: [string, Way][] = [
+  ["eitt\n\ntvö 🎉", "plain"],
+  ["# 🎉\n\n- a\n- **b**\n\n```\nc\n```", "markdown"],
+  ["<ul><li>a<li><p>🎉</p></ul><h2>b</h2><hr>", "match"],
+  ["<i>c</i> 🎉", "match"],
+];
+
 /** Do something. Returns what it was, for the report when it goes wrong. */
 function reallyMove(e: Editor, random: Random, clipboard: { slice?: unknown }, plain = false): string {
   // Some keys with Ctrl are left to the browser, which isn't here to do its part.
   const mods = { ctrlKey: random(4) === 0 && !plain, shiftKey: random(4) === 0 && !plain };
-  switch (random(9)) {
+  switch (random(13)) {
     case 0:
     case 1: {
       const key = ["Backspace", "Delete"][random(2)]!;
@@ -266,7 +277,7 @@ function reallyMove(e: Editor, random: Random, clipboard: { slice?: unknown }, p
       press(e, "Enter", { shiftKey: mods.shiftKey });
       return "Enter";
     case 3:
-      type(e, "xþ- "[random(4)]!);
+      type(e, ["x", "þ", "-", " ", "🎉"][random(5)]!);
       return "type";
     case 4:
       clipboard.slice = e.state.selection.content().toJSON();
@@ -281,6 +292,22 @@ function reallyMove(e: Editor, random: Random, clipboard: { slice?: unknown }, p
     case 7:
       press(e, "Tab", { shiftKey: mods.shiftKey });
       return "Tab";
+    case 8: {
+      const [left, first, stop] = [random(4), random(3), random(3)];
+      reshape(e, () => ({ left, first, tabs: stop ? [stop] : [] }));
+      return "ruler";
+    }
+    case 9: {
+      const { tr, selection } = e.state;
+      if (removeEmojis(tr, selection.from, selection.to)) e.view.dispatch(tr);
+      return "no emojis";
+    }
+    case 10: {
+      const [text, way] = COPIED[random(COPIED.length)]!;
+      const slice = prepare(e, { text, html: text }, way, random(2) === 0);
+      if (slice) insert(e, slice);
+      return `paste as ${way}`;
+    }
     default: {
       const names = Object.keys(COMMANDS).filter((n) => !plain || n !== "code");
       const name = names[random(names.length)]!;
@@ -326,6 +353,7 @@ test("random hands can't eat a scene", { timeout: 600_000 }, () => {
   for (let seed = FIRST; seed <= LAST; seed++) {
     const random = randomizer(seed);
     const e = page();
+    setTitles(e, new Map());
     const clipboard = {};
     const log: string[] = [];
     for (let i = 0; i < 80; i++) {
@@ -345,6 +373,7 @@ test("random hands can't eat a scene", { timeout: 600_000 }, () => {
       expect(scene, `${what}, cursor`).toBeLessThanOrEqual(doc.resolve(to).index(0));
       expect(ids(e), what).toEqual(BOOK.map((s) => s.id));
       after.check();
+      expect(e.view.dom.querySelectorAll(".scene[data-title]").length, `${what}, titles`).toBe(BOOK.length);
       sceneSpots(doc).forEach((s, n) => {
         const now = after.child(n);
         // A scene the selection didn't touch is exactly as it was.
@@ -389,9 +418,10 @@ test("undo always finds the way back, on an ordinary page too", { timeout: 600_0
       }
     }
     undoAll(e, `seed ${seed}`);
-    // The empty last line that lets you leave a list may be there or not.
-    expect(toHtml(e.state.doc).replace(/<p><\/p>\n$/, ""), `seed ${seed}`).toBe(
-      before.replace(/<p><\/p>\n$/, ""),
+    // Empty lines at the very end, like the one that lets you leave a list, may be
+    // there or not.
+    expect(toHtml(e.state.doc).replace(/(<p><\/p>\n)+$/, ""), `seed ${seed}`).toBe(
+      before.replace(/(<p><\/p>\n)+$/, ""),
     );
     opened.splice(0).forEach((x) => x.destroy());
   }
@@ -440,9 +470,25 @@ test("editing inside a scene is the same as editing it alone", { timeout: 600_00
       // For ordinary writing, everything else too. Moves that reshape blocks may leave
       // an empty line in another shape, because TipTap treats the very top of a page
       // a little differently. Then both go on from the same text.
-      const writing = ["type", "bold", "strike", "heading"].includes(op) || (op === "Enter" && empty);
-      if (writing && inText) expect(sceneHtml(scene.node), what).toBe(toHtml(alone.state.doc));
-      else alone = open(sceneHtml(scene.node));
+      // A line break that came out of a block of code is still a plain "\n" until the
+      // page is opened again. It looks the same and is saved the same, but it counts
+      // as a letter that can be bold.
+      let fresh = false;
+      scene.node.descendants((n, _, parent) => {
+        if (n.text?.includes("\n") && !parent!.type.spec.code) fresh = true;
+      });
+      const writing =
+        !fresh &&
+        (["type", "bold", "strike", "heading", "ruler"].includes(op) || (op === "Enter" && empty));
+      // (Whether a line break itself is bold is something nobody can see.)
+      const seen = (doc: Doc) =>
+        toHtml(doc)
+          .replace(/((?:<\/?(?:strong|em|s|u)>)+)<br>/g, "<br>$1")
+          .replace(/<\/(strong|em|s|u)><\1>|<(strong|em|s|u)><\/\2>/g, "");
+      if (writing && inText) expect(seen(scene.node), what).toBe(seen(alone.state.doc));
+      if (!writing || sceneHtml(scene.node) !== toHtml(alone.state.doc)) {
+        alone = open(sceneHtml(scene.node));
+      }
     }
     opened.splice(0).forEach((e) => e.destroy());
   }

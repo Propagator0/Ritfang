@@ -1,7 +1,7 @@
 // Everything about the shape of the binder that can be worked out without a
 // screen: which rows are visible, and what dropping something here would mean.
 
-import type { Manifest, Node, Place } from "./api";
+import type { Color, Kind, Manifest, Node, Place, Status } from "./api";
 
 export const TRASH = "trash";
 /** The project itself, at the top of the binder. Picking it shows the whole book. */
@@ -23,11 +23,40 @@ export interface Row {
   last: boolean;
   /** For each column further left: does an ancestor's tree line pass through? */
   trail: boolean[];
+  kind: Kind;
+  status?: Status;
+  /** Its own color, or a weaker one from something it's inside. */
+  color?: Color;
+  weak?: boolean;
+  /** Left out of the long page: this one itself, or something it's inside. */
+  hidden?: "itself" | "along";
+}
+
+const NOTHING: ReadonlySet<string> = new Set();
+
+/** What a row takes over from the ones it's inside. */
+interface Around {
+  color?: Color;
+  hidden?: boolean;
+}
+
+/** The color of a node, and what it hands on to the ones inside it. */
+export function colorOf(node: Node, around: Color | undefined) {
+  const color = node.color ?? around;
+  return {
+    color,
+    weak: !!color && !node.color,
+    inside: node.color ? (node.color_inside ? node.color : undefined) : around,
+  };
 }
 
 /** The project's own line, and below it the tree flattened into the lines you see.
  * Closed nodes hide what's inside. */
-export function binderRows(manifest: Manifest, open: ReadonlySet<string>): Row[] {
+export function binderRows(
+  manifest: Manifest,
+  open: ReadonlySet<string>,
+  hidden: ReadonlySet<string> = NOTHING,
+): Row[] {
   const hasChildren = manifest.binder.length > 0;
   const top: Row = {
     id: PROJECT,
@@ -39,8 +68,9 @@ export function binderRows(manifest: Manifest, open: ReadonlySet<string>): Row[]
     inTrash: false,
     last: true,
     trail: [],
+    kind: "text",
   };
-  return top.open ? [top, ...flatten(manifest.binder, open, 1, PROJECT, false, [])] : [top];
+  return top.open ? [top, ...flatten(manifest.binder, open, 1, PROJECT, false, [], hidden)] : [top];
 }
 
 /** The trash's own line, and what's in it if it is open. */
@@ -57,8 +87,9 @@ export function trashRows(manifest: Manifest, open: ReadonlySet<string>): Row[] 
     inTrash: true,
     last: true,
     trail: [],
+    kind: "text",
   };
-  return isOpen ? [top, ...flatten(nodes, open, 1, TRASH, true, [])] : [top];
+  return isOpen ? [top, ...flatten(nodes, open, 1, TRASH, true, [], NOTHING)] : [top];
 }
 
 function flatten(
@@ -68,13 +99,17 @@ function flatten(
   parent: string | null,
   inTrash: boolean,
   trail: boolean[],
+  hidden: ReadonlySet<string>,
+  around: Around = {},
 ): Row[] {
   return nodes.flatMap((n, i) => {
     const children = n.children ?? [];
     const hasChildren = children.length > 0;
     const isOpen = hasChildren && open.has(n.id);
     const last = i === nodes.length - 1;
-    const row = {
+    const { color, weak, inside } = colorOf(n, around.color);
+    const itself = hidden.has(n.id);
+    const row: Row = {
       id: n.id,
       title: n.title,
       depth,
@@ -84,9 +119,18 @@ function flatten(
       inTrash,
       last,
       trail,
+      kind: n.kind,
+      status: n.status,
+      color,
+      weak,
+      hidden: itself ? "itself" : around.hidden ? "along" : undefined,
     };
     if (!isOpen) return [row];
-    return [row, ...flatten(children, open, depth + 1, n.id, inTrash, [...trail, !last])];
+    const next = { color: inside, hidden: itself || around.hidden };
+    return [
+      row,
+      ...flatten(children, open, depth + 1, n.id, inTrash, [...trail, !last], hidden, next),
+    ];
   });
 }
 
@@ -125,20 +169,31 @@ export function inOrder(manifest: Manifest, ids: Iterable<string>): string[] {
  * Which documents belong on the page when these are picked in the binder?
  *
  * One is just itself, or with everything inside it if `flow` is on. The project is
- * always everything. When you pick several, each brings what's inside it, unless
- * you picked something in there yourself: then it's exactly what you picked.
+ * everything, or nothing if `flow` is off, because then it shows the overview. When
+ * you pick several, each brings what's inside it, unless you picked something in
+ * there yourself: then it's exactly what you picked.
+ *
+ * What's `hidden` with the eye stays out, along with everything inside it. But what
+ * you picked yourself is always there: you're pointing right at it.
  */
-export function pageFor(manifest: Manifest, picked: string[], flow: boolean): string[] {
-  if (picked.includes(PROJECT)) return everyId(manifest.binder);
+export function pageFor(
+  manifest: Manifest,
+  picked: string[],
+  flow: boolean,
+  hidden: ReadonlySet<string> = NOTHING,
+): string[] {
+  const shown = (nodes: Node[]): string[] =>
+    nodes.flatMap((n) => (hidden.has(n.id) ? [] : [n.id, ...shown(n.children ?? [])]));
+  if (picked.includes(PROJECT)) return flow ? shown(manifest.binder) : [];
   if (picked.length === 1) {
     const node = findNode(manifest, picked[0]!);
-    return !node ? [] : flow ? idsIn(node) : [node.id];
+    return !node ? [] : flow ? [node.id, ...shown(node.children ?? [])] : [node.id];
   }
   const all = picked.flatMap((id) => {
     const node = findNode(manifest, id);
     if (!node) return [];
-    const inside = idsIn(node);
-    return inside.some((i) => i !== id && picked.includes(i)) ? [id] : inside;
+    if (idsIn(node).some((i) => i !== id && picked.includes(i))) return [id];
+    return [id, ...shown(node.children ?? [])];
   });
   return inOrder(manifest, all);
 }

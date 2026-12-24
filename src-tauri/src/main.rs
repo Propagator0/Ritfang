@@ -3,11 +3,14 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clipboard;
 mod recent;
 mod settings;
 
 use recent::Recent;
-use ritfang_core::{Backup, Found, Manifest, NodeId, Place, Project, Snapshot};
+use ritfang_core::{
+    Backup, Color, Found, Kind, Manifest, NodeId, Place, Project, Snapshot, Status,
+};
 use serde::Serialize;
 use std::{
     path::{Path, PathBuf},
@@ -194,6 +197,32 @@ fn set_synopsis(open: State<Open>, id: NodeId, text: &str) -> Answer<Manifest> {
     open.change(|p| p.set_synopsis(id, text))
 }
 
+/// `id` is null for the note on the project itself.
+#[tauri::command(async)]
+fn set_sticky(open: State<Open>, id: Option<NodeId>, text: &str) -> Answer<Manifest> {
+    open.change(|p| p.set_sticky(id, text))
+}
+
+#[tauri::command(async)]
+fn set_kind(open: State<Open>, ids: Vec<NodeId>, kind: Kind) -> Answer<Manifest> {
+    open.change(|p| p.set_kind(&ids, kind))
+}
+
+#[tauri::command(async)]
+fn set_status(open: State<Open>, ids: Vec<NodeId>, status: Option<Status>) -> Answer<Manifest> {
+    open.change(|p| p.set_status(&ids, status))
+}
+
+#[tauri::command(async)]
+fn set_color(
+    open: State<Open>,
+    ids: Vec<NodeId>,
+    color: Option<Color>,
+    inside: bool,
+) -> Answer<Manifest> {
+    open.change(|p| p.set_color(&ids, color, inside))
+}
+
 #[tauri::command(async)]
 fn read_notes(open: State<Open>, id: NodeId) -> Answer<String> {
     open.with(|p| p.read_notes(id))
@@ -287,6 +316,12 @@ fn restore_backup(file: &Path, parent: &Path) -> Answer<PathBuf> {
     ritfang_core::restore_backup(file, parent).map_err(|e| e.to_string())
 }
 
+/// What you copied last, for the paste options.
+#[tauri::command(async)]
+fn read_clipboard(app: AppHandle) -> Answer<clipboard::Copied> {
+    clipboard::read(&app)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -311,6 +346,10 @@ fn main() {
             read_documents,
             write_document,
             set_synopsis,
+            set_sticky,
+            set_kind,
+            set_status,
+            set_color,
             read_notes,
             write_notes,
             search,
@@ -323,6 +362,7 @@ fn main() {
             set_backup_folder,
             show_backup_folder,
             restore_backup,
+            read_clipboard,
         ])
         .run(tauri::generate_context!())
         .expect("Ritfang could not open its window");

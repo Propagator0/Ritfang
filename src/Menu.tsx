@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export interface MenuItem {
   label: string;
@@ -6,11 +6,19 @@ export interface MenuItem {
   run: () => void;
 }
 
+/** A row of little buttons, for picking one of a few things you know by sight. */
+export interface Choices {
+  label: string;
+  options: { name: string; icon: ReactNode; on: boolean; run: () => void }[];
+}
+
+export type MenuEntry = MenuItem | Choices | null;
+
 interface Props {
   x: number;
   y: number;
   /** null draws a line between groups */
-  items: (MenuItem | null)[];
+  items: MenuEntry[];
   onClose: () => void;
 }
 
@@ -45,11 +53,17 @@ export function Menu({ x, y, items, onClose }: Props) {
 
   function onKeyDown(e: React.KeyboardEvent) {
     e.stopPropagation();
-    const buttons = [...menu.current!.querySelectorAll("button")];
-    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    // Up and down go from line to line, left and right along a row of choices.
+    const lines = [...menu.current!.querySelectorAll<HTMLElement>("[data-line]")];
+    const now = document.activeElement as HTMLElement;
+    const at = lines.findIndex((l) => l.contains(now));
+    const goTo = (line: HTMLElement | undefined) =>
+      (line?.matches("button") ? line : line?.querySelector("button"))?.focus();
     if (e.key === "Escape" || e.key === "Tab") onClose();
-    else if (e.key === "ArrowDown") buttons[(at + 1) % buttons.length]?.focus();
-    else if (e.key === "ArrowUp") buttons.at(at - 1)?.focus();
+    else if (e.key === "ArrowDown") goTo(lines[(at + 1) % lines.length]);
+    else if (e.key === "ArrowUp") goTo(lines.at(at - 1));
+    else if (e.key === "ArrowRight") (now.nextElementSibling as HTMLElement | null)?.focus();
+    else if (e.key === "ArrowLeft") (now.previousElementSibling as HTMLElement | null)?.focus();
     else return;
     e.preventDefault();
   }
@@ -57,10 +71,15 @@ export function Menu({ x, y, items, onClose }: Props) {
   return (
     <div ref={menu} className="menu" role="menu" onKeyDown={onKeyDown}>
       {items.map((item, i) =>
-        item ? (
+        !item ? (
+          <hr key={i} />
+        ) : "options" in item ? (
+          <ChoiceRow key={item.label} {...item} onClose={onClose} />
+        ) : (
           <button
             key={item.label}
             role="menuitem"
+            data-line
             onPointerEnter={(e) => e.currentTarget.focus()}
             onClick={() => {
               onClose();
@@ -70,10 +89,40 @@ export function Menu({ x, y, items, onClose }: Props) {
             {item.label}
             {item.keys && <kbd>{item.keys}</kbd>}
           </button>
-        ) : (
-          <hr key={i} />
         ),
       )}
+    </div>
+  );
+}
+
+function ChoiceRow({ label, options, onClose }: Choices & { onClose: () => void }) {
+  // Pictures alone would be a guessing game, so the one you're on says its name.
+  const [on, setOn] = useState("");
+  const chosen = options.find((o) => o.on)?.name ?? "";
+  return (
+    <div className="choices" role="group" aria-label={label} data-line>
+      <span>
+        {label} <small>{on || chosen}</small>
+      </span>
+      <div>
+        {options.map((option) => (
+          <button
+            key={option.name}
+            role="menuitemradio"
+            aria-checked={option.on}
+            aria-label={option.name}
+            onPointerEnter={(e) => e.currentTarget.focus()}
+            onFocus={() => setOn(option.name)}
+            onBlur={() => setOn("")}
+            onClick={() => {
+              onClose();
+              option.run();
+            }}
+          >
+            {option.icon}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

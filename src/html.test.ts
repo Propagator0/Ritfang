@@ -1,12 +1,22 @@
-import { Editor } from "@tiptap/core";
-import { expect, test } from "vitest";
-import { countWords, extensions, htmlToText, parseOptions, toHtml } from "./html";
+import { Editor as TipTap, type EditorOptions } from "@tiptap/core";
+import { afterEach, expect, test } from "vitest";
+import { countWords, extensions, htmlToText, openHtml, parseOptions, toHtml } from "./html";
 import { findAll, goToNext, markAll } from "./marks";
 
-const load = (content: string) => new Editor({ extensions, content, parseOptions }).state.doc;
+const opened: TipTap[] = [];
+afterEach(() => opened.splice(0).forEach((e) => e.destroy()));
+class Editor extends TipTap {
+  constructor(options: Partial<EditorOptions>) {
+    super(options);
+    opened.push(this);
+  }
+}
+
+const load = (content: string) => new Editor({ extensions, content: openHtml(content) }).state.doc;
 
 test("saving and reopening changes nothing", () => {
   const html =
+    "<pre><code>\n</code></pre>\n" +
     "<h2>Kafli  eitt</h2>\n" +
     "<p>Tvö  bil,   þrjú bil og <strong>feitt </strong><em> hallað</em> &lt;/p&gt; ðæþö</p>\n" +
     "<p></p>\n" +
@@ -21,7 +31,7 @@ test("saving and reopening changes nothing", () => {
 
 test("line breaks survive when code becomes ordinary text", () => {
   const html = "<pre><code>eitt\n  tvö</code></pre>\n<p>þrjú</p>\n";
-  const editor = new Editor({ extensions, content: html, parseOptions });
+  const editor = new Editor({ extensions, content: openHtml(html) });
   expect(toHtml(editor.state.doc)).toBe(html);
   editor.commands.setTextSelection(3);
   editor.commands.clearNodes();

@@ -17,7 +17,7 @@ APP = ROOT / "target/release/ritfang"
 SHOTS = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else None
 PORT = 4455
 CTRL, SHIFT, ENTER, ESC, DELETE, F2 = "\ue009", "\ue008", "\ue007", "\ue00c", "\ue017", "\ue032"
-F9, F10 = "\ue039", "\ue03a"
+F9, F10, TAB = "\ue039", "\ue03a", "\ue004"
 LEFT, UP, RIGHT, DOWN = "\ue012", "\ue013", "\ue014", "\ue015"
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 
@@ -122,6 +122,29 @@ class App:
             {"type": "key", "id": "k", "actions": keys},
             {"type": "pointer", "id": "m", "actions": click}]})
         time.sleep(0.15)
+
+    def book(self):
+        """The whole book as one text, by way of the overview."""
+        self.pick(self.js("return document.querySelector('[data-id=project] span').innerText"))
+        self.find(".overview")
+        self.keys("1", hold=CTRL)
+
+    def right_click(self, css):
+        x, y = self.middle(css)
+        self.js(f"""document.elementFromPoint({x}, {y}).dispatchEvent(new MouseEvent("contextmenu",
+            {{bubbles: true, cancelable: true, clientX: {x}, clientY: {y}}}))""")
+
+    def middle(self, css):
+        return tuple(until(lambda: self.js(f"""
+            const b = document.querySelector({json.dumps(css)})?.getBoundingClientRect();
+            return b && [b.left + b.width / 2, b.top + b.height / 2];"""), css))
+
+    def choose(self, title, group, name):
+        """Right-click a row and pick a color, a status or a kind."""
+        x, y, _ = self.row(title)
+        self.js(f"""document.elementFromPoint({x}, {y}).dispatchEvent(new MouseEvent("contextmenu",
+            {{bubbles: true, cancelable: true, clientX: {x}, clientY: {y}}}))""")
+        self.mouse(self.middle(f".choices[aria-label='{group}'] [aria-label='{name}']"), "down", "up")
 
     def scenes(self):
         """The titles on the long page. Empty if there's only one document open."""
@@ -457,6 +480,8 @@ def story():
 
     step("hide and show the panels")
     shown = "return [...document.querySelectorAll('.binder, .inspector')].map(e => e.offsetWidth > 0)"
+    expect(app.js(shown), [True])  # the inspector is always closed at first
+    app.keys(F10)
     expect(app.js(shown), [True, True])
     app.keys(F9)
     app.keys(F10)
@@ -508,7 +533,7 @@ def story():
     step("the whole book as one text")
     book = "Kartöfluþjófurinn"
     order = ["Lokakafli", "Atriði 3", "Atriði 1", "Djúpt", "Kafli 1"]
-    app.pick(book)
+    app.book()
     until(lambda: app.scenes() == order, "every scene")
     expect("in 5 documents" in app.text(".status"), True)
     app.shot("11-book")
@@ -550,7 +575,7 @@ def story():
     for n in range(12):
         # No waiting for the save: that's the point.
         until(lambda: len(app.scenes()) == (0 if n % 2 == 0 else 5), "the page to change")
-        app.pick("Djúpt" if n % 2 else book)
+        app.pick("Djúpt") if n % 2 else app.book()
         if n % 2 == 0:
             until(lambda: len(app.scenes()) == 5, "the book")
             app.click(".scene:nth-child(4) p")
@@ -560,8 +585,8 @@ def story():
         app.keys("\ue010")
         app.keys(f" o{n}")
         app.pick("Kafli 1" if n % 3 == 0 else "Djúpt" if n % 2 else book)
-        app.pick(book if n % 2 == 0 else "Djúpt")
-    app.pick(book)
+        app.book() if n % 2 == 0 else app.pick("Djúpt")
+    app.book()
     until(lambda: len(app.scenes()) == 5, "the book")
     app.saved()
     expect(document("Djúpt"),
@@ -629,7 +654,7 @@ def story():
     on_disk("Lokakafli(Atriði 3 Atriði 1(Djúpt)) Kafli 1")
 
     step("change the binder while the long page is open")
-    app.pick(book)
+    app.book()
     until(lambda: len(app.scenes()) == 5, "the book")
     app.click(".scene:nth-child(5) p")
     app.keys("\ue010")
@@ -645,10 +670,12 @@ def story():
     on_disk("Lokakafli(Atriði 3 Atriði 1(Djúpt)) Kafli 1")
 
     step("merge")
+    app.keys(F10)
     app.pick("Atriði 3")
     app.pick("Djúpt", hold=CTRL)
     parts = [document(t) for t in ["Atriði 3", "Djúpt"]]
     app.menu("Djúpt", "Merge 2 documents")
+    app.find("dialog details:not([open])")  # the long story is folded away
     app.shot("13-merge")
     app.click("dialog button:not(.primary)")
     on_disk("Lokakafli(Atriði 3 Atriði 1) Kafli 1 | Djúpt")
@@ -660,7 +687,7 @@ def story():
     app.keys("Djúpt 2" + ENTER)
 
     step("go back to a snapshot from the long page")
-    app.pick(book)
+    app.book()
     until(lambda: len(app.scenes()) == 5, "the book")
     app.click(".scene:nth-child(2) p")
     until(lambda: "Before merging" in app.text(".inspector"), "its snapshots")
@@ -687,12 +714,179 @@ def story():
     until(lambda: json.loads((FOLDER / "project.json").read_text())["title"] == "Dósin", "the name")
     until(lambda: app.text(".binder h1") == "Dósin", "it at the top")
 
+    def nodes():
+        m = json.loads((FOLDER / "project.json").read_text())
+        return {"project": m} | {n["title"]: n for n in everything(m["binder"])}
+
+    def told(check, what):
+        """The binder's file says so."""
+        until(lambda: check(nodes()), what, 4)
+
+    step("colors, status and kinds")
+    app.choose("Lokakafli", "Color, with everything inside", "Blue")
+    told(lambda n: n["Lokakafli"].get("color_inside") and n["Lokakafli"]["color"] == "blue", "blue")
+    colors = "return [...document.querySelectorAll('.rows:not(.trash) .row-item')].map(r => [r.dataset.color, r.dataset.weak])"
+    expect(app.js(colors)[1:4], [["blue", None], ["blue", "true"], ["blue", "true"]])
+    app.choose("Atriði 3", "Color", "Orange")
+    app.choose("Atriði 3", "Status", "Revised")
+    app.choose("Kafli 1", "Status", "Done")
+    app.choose("Djúpt 2", "Kind", "Code")
+    told(lambda n: (n["Atriði 3"].get("color"), n["Atriði 3"].get("status"), n["Kafli 1"].get("status"),
+                    n["Djúpt 2"]["kind"]) == ("orange", "revised", "done", "code"), "all of them")
+    expect(app.js(colors)[2], ["orange", None])
+
+    step("the eye")
+    app.book()
+    until(lambda: len(app.scenes()) == 5, "the book")
+    app.click(".scene:nth-child(1) p")
+    app.keys("\ue010")
+    app.keys(" Rétt áður.")  # and don't wait for the save
+    x, y, _ = app.row("Kafli 1")
+    eye = ".row-item:hover .eye"
+    app.mouse((x, y))
+    app.mouse(app.middle(eye), "down", "up")
+    until(lambda: app.scenes() == ["Lokakafli", "Atriði 3", "Atriði 1", "Djúpt 2"], "one less")
+    expect("Rétt áður." in app.text(".scene"), True)
+    app.mouse((600, 500))
+    expect(app.js("return [...document.querySelectorAll('.eye')].filter(e => e.offsetWidth).length"), 1)
+    app.shot("14-eye")
+    app.keys("1", hold=CTRL)
+    until(lambda: not app.scenes(), "one scene")
+    app.keys("1", hold=CTRL)
+    until(lambda: len(app.scenes()) == 4, "still hidden")
+    app.menu("Kafli 1", "Show in the long page")
+    until(lambda: app.js("return !document.querySelector('.eye[aria-pressed=true]')"), "an open eye")
+
+    step("the overview, and a note on a branch")
+    app.pick("Dósin")
+    app.find(".overview")
+    cards = "return [...document.querySelectorAll('.card strong')].map(c => c.innerText.trim())"
+    expect(app.js(cards), ["Dósin", "Lokakafli", "Atriði 3", "Atriði 1", "Kafli 1", "Djúpt 2"])
+    app.mouse(app.middle("[data-card]:not([data-root])"))
+    app.click(".branch .branch .add-note")
+    app.keys("Of langt." + ENTER + "Skera?")
+    app.mouse(app.middle(".branch .branch ~ .branch .open-card"), "down", "up")
+    until(lambda: not app.js("return !!document.querySelector('.overview')"), "a document")
+    told(lambda n: n["Lokakafli"].get("sticky") == "Of langt.\nSkera?", "the note")
+    app.pick("Dósin")
+    app.find(".sticky")
+    app.shot("15-overview")
+    app.click(".fold")
+    expect(app.js(cards), ["Dósin", "Lokakafli", "Kafli 1", "Djúpt 2"])
+    expect(app.text(".fold"), "2")
+    kafli = app.middle(".branch .branch ~ .branch .open-card")
+    x, y = app.middle(".branch .branch .open-card")
+    app.mouse(kafli, "down", (kafli[0] + 5, kafli[1] - 9), (x, y), (x, y), "up")
+    on_disk("Lokakafli(Atriði 3 Atriði 1 Kafli 1) Djúpt 2 | Djúpt")
+    app.click(".card[data-root] .open-card")
+    app.keys("z", hold=CTRL)
+    on_disk("Lokakafli(Atriði 3 Atriði 1 Kafli 1) Djúpt 2 | Djúpt")  # that was for the text
+    app.pick("Atriði 1")
+    app.keys("z", hold=CTRL)
+    on_disk("Lokakafli(Atriði 3 Atriði 1) Kafli 1 Djúpt 2 | Djúpt")
+
+    step("the ruler")
+    app.pick("Atriði 1")
+    until(lambda: "Fyrsta" in app.text(".page"), "it")
+    app.click(".page p")
+    was = document("Atriði 1")
+    x, y = app.middle("[data-handle=left]")
+    app.mouse((x, y), "down", (x + 40, y), (x + 76, y), "up")
+    x, y = app.middle("[data-handle=first]")
+    app.mouse((x, y), "down", (x - 20, y), (x - 38, y), "up")
+    x, y = app.middle("[data-handle=left]")
+    app.mouse((x + 4 * 38, y - 2), "down", "up")
+    app.keys("\ue011")
+    app.keys(TAB + "Eftir flipa ")
+    app.saved()
+    now = document("Atriði 1")
+    expect(['data-tabs="4"' in now, "margin-left: calc(2cm" in now, "text-indent: calc(-1cm" in now,
+            "\tEftir flipa " in now], [True] * 4)
+    places = """const p = document.querySelector(".page p").getBoundingClientRect();
+        const cm = 96 / 2.54 * getComputedStyle(document.querySelector(".page")).getPropertyValue("--zoom");
+        return [...document.querySelectorAll(".page p span")].map((t) =>
+          Math.round((t.getBoundingClientRect().right - p.left) / cm * 10) / 10)"""
+    # The first line hangs out, so its first stop is the edge of the paragraph.
+    until(lambda: app.js(places) == [0], "the tab to end at the edge")
+    app.keys("\ue011")
+    app.keys(TAB)
+    until(lambda: app.js(places) == [0, 4], "the next tab to end at its stop")
+    app.shot("16-ruler")
+
+    step("zoom, and it's still there tomorrow")
+    app.click(".pin")
+    expect(app.text(".zoom .link"), "75%")
+    until(lambda: app.js(places) == [0, 4], "the same stops, only smaller")
+    app.close_window()
+    app.gone()
+    app = App()
+    app.click(".welcome li button")
+    until(lambda: "flipa" in app.text(".page"), "the same page")
+    expect(app.text(".zoom .link"), "75%")
+    expect(app.js("return document.querySelector('.inspector')"), None)
+    until(lambda: app.js(places) == [0, 4], "the tabs")
+    app.keys("0", hold=CTRL)
+    expect(app.text(".zoom .link"), "100%")
+    app.click(".page p")
+    app.keys("a", hold=CTRL)
+    app.keys(TAB + TAB, hold=SHIFT)
+    app.saved()
+    expect("margin-left" in document("Atriði 1"), False)
+
+    step("paste options")
+    app.pick("Kafli 1")
+    until(lambda: "Tína" in app.text(".page"), "it")
+    app.click(".page p")
+    app.keys("a", hold=CTRL)
+    app.keys("c", hold=CTRL)
+    app.pick("Djúpt 2")
+    until(lambda: app.text(".page").strip() == "", "an empty page")
+    app.click(".page p")
+    app.keys("V", hold=CTRL + SHIFT)
+    until(lambda: app.js("return document.querySelector('.paste .primary')?.disabled") is False, "a preview")
+    expect(app.js("return document.querySelector('[name=way]:checked').value"), "match")
+    app.shot("17-paste")
+    app.click("[value=plain]")
+    app.keys(ENTER)
+    until(lambda: "Tína" in app.text(".page"), "the text")
+    app.saved()
+    expect(("<strong>" in document("Kafli 1"), "<strong>" in document("Djúpt 2")), (True, False))
+    app.keys("z", hold=CTRL)
+    app.saved()
+    expect(document("Djúpt 2"), "<p></p>\n")
+
+    step("remove emojis")
+    app.keys("Jæja 🎉 þá! 🚀")
+    app.click("[title=More]")
+    app.keys(DOWN + ENTER)
+    app.saved()
+    expect(document("Djúpt 2"), "<p>Jæja þá!</p>\n")
+
+    step("merge without being asked again")
+    app.keys("n", hold=CTRL)
+    until(lambda: app.js("return document.activeElement.value") == "Untitled", "the new title")
+    app.keys("Ein" + ENTER + "ein")
+    app.keys("n", hold=CTRL)
+    until(lambda: app.js("return document.activeElement.value") == "Untitled", "the new title")
+    app.keys("Tvö" + ENTER + "tvö")
+    app.pick("Ein", hold=CTRL)
+    app.menu("Ein", "Merge 2 documents")
+    app.click("dialog .check input")
+    app.click("dialog button:not(.primary)")
+    until(lambda: document("Ein") == "<p>ein</p>\n<p>tvö</p>\n", "one")
+    app.pick("Djúpt 2", hold=CTRL)
+    app.menu("Ein", "Merge 2 documents")
+    until(lambda: "ein" in document("Djúpt 2"), "the other, right away")
+    until(lambda: "in the trash" in app.text(".said"), "a word about it")
+    app.click(".said button")
+    app.keys("z", hold=CTRL)
+
     step("open a backup as a copy")
     good = document("Kafli 1")
     app.click(".binder footer .link:nth-child(2)")
     app.click("dialog .row button:nth-child(2)")
     until(lambda: len(list(home.glob(".local/share/*/backups/*/*.zip"))) > 1, "backups")
-    app.shot("14-backups")
+    app.shot("18-backups")
     app.click("dialog .backups button")
     until(lambda: "backup 20" in app.text(".binder h1"), "the copy")
     expect(app.js("return document.querySelector('.binder').scrollWidth"
@@ -700,6 +894,7 @@ def story():
     copies = [p for p in FOLDER.parent.iterdir() if p != FOLDER]
     expect(len(copies), 1)
     app.pick("Kafli 1")
+    app.keys(F10)
     until(lambda: app.js("return document.querySelectorAll('.inspector li').length") == 3, "snapshots")
     # The original was let go of, untouched.
     with open(FOLDER / ".lock") as lock:
@@ -709,9 +904,9 @@ def story():
     step("look at both themes")
     app.pick("Kafli 1")
     until(lambda: "Tína" in app.text(".page"), "chapter 1")
-    app.shot("15-first-theme")
+    app.shot("19-first-theme")
     app.click("[title='Light or dark']")
-    app.shot("16-second-theme")
+    app.shot("20-second-theme")
     app.kill()
 
 

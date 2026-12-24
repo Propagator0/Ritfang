@@ -17,7 +17,9 @@ pub type NodeId = Uuid;
 /// Goes up only when an older Ritfang would misread the project.
 ///   1  the seed
 ///   2  trash. (Version 1 would have put trashed text back in the binder.)
-const FORMAT: u32 = 2;
+///   3  indents and tab stops in the text, which version 2 would have dropped
+///      without a word, and kinds, colors and status, which it can't read.
+const FORMAT: u32 = 3;
 
 /// First lines of every document file. They tell a browser the text is UTF-8,
 /// so ð, þ and æ survive if you open one outside Ritfang.
@@ -35,6 +37,18 @@ pub struct Node {
     /// corkboard will show all of them at once.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub synopsis: String,
+    /// The yellow note stuck to this branch in the overview.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sticky: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
+    /// Everything inside shows a weaker version of the color, unless it has its
+    /// own. Said once here and not copied to each of them, so what you move in
+    /// later joins them, and what you move out doesn't stay painted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub color_inside: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<Status>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Node>,
     /// Fields this version doesn't know about are kept and written back.
@@ -47,7 +61,36 @@ pub struct Node {
 pub enum Kind {
     #[default]
     Text,
+    Code,
     Research,
+    Person,
+    Place,
+    Idea,
+}
+
+/// Only names. What they look like is up to the interface, which has a light and
+/// a dark version of each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Color {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Teal,
+    Blue,
+    Purple,
+    Pink,
+}
+
+/// How far along the writing is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Status {
+    Draft,
+    FirstDraft,
+    Revised,
+    Done,
 }
 
 /// What project.json holds. The order of `binder` is the order on screen.
@@ -56,6 +99,9 @@ pub struct Manifest {
     pub format: u32,
     pub id: Uuid,
     pub title: String,
+    /// The sticky note on the project itself.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sticky: String,
     pub binder: Vec<Node>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trash: Vec<Trashed>,
@@ -105,6 +151,7 @@ impl Project {
                 format: FORMAT,
                 id: Uuid::new_v4(),
                 title: title.to_owned(),
+                sticky: String::new(),
                 binder: Vec::new(),
                 trash: Vec::new(),
                 extra: Map::new(),
@@ -178,6 +225,53 @@ impl Project {
         })
     }
 
+    /// The note on a branch in the overview. None is the project itself.
+    pub fn set_sticky(&mut self, id: Option<NodeId>, text: &str) -> Result<()> {
+        self.change(|m| {
+            let sticky = match id {
+                Some(id) => &mut m.find_mut(id).ok_or(Error::NoSuchDocument)?.sticky,
+                None => &mut m.sticky,
+            };
+            *sticky = text.to_owned();
+            Ok(())
+        })
+    }
+
+    pub fn set_kind(&mut self, ids: &[NodeId], kind: Kind) -> Result<()> {
+        self.for_each(ids, |n| n.kind = kind)
+    }
+
+    pub fn set_status(&mut self, ids: &[NodeId], status: Option<Status>) -> Result<()> {
+        self.for_each(ids, |n| n.status = status)
+    }
+
+    /// Color these, or with `inside` everything in them as well. Then whatever
+    /// colors the things inside had are gone: you asked for one color.
+    pub fn set_color(&mut self, ids: &[NodeId], color: Option<Color>, inside: bool) -> Result<()> {
+        fn clear(nodes: &mut [Node]) {
+            for n in nodes {
+                (n.color, n.color_inside) = (None, false);
+                clear(&mut n.children);
+            }
+        }
+        self.for_each(ids, |n| {
+            (n.color, n.color_inside) = (color, inside && color.is_some());
+            if inside {
+                clear(&mut n.children);
+            }
+        })
+    }
+
+    /// Do the same to several nodes: all of them, or none if one is unknown.
+    fn for_each(&mut self, ids: &[NodeId], edit: impl Fn(&mut Node)) -> Result<()> {
+        self.change(|m| {
+            for id in ids {
+                edit(m.find_mut(*id).ok_or(Error::NoSuchDocument)?);
+            }
+            Ok(())
+        })
+    }
+
     /// The project's own name. The folder keeps the name it was made with, so
     /// nothing that points to it breaks.
     pub fn rename_project(&mut self, title: &str) -> Result<()> {
@@ -237,8 +331,8 @@ impl Project {
         })
     }
 
-    /// Make several documents into one. The first one gets the text, notes and
-    /// synopses of all of them, in the order given, and whatever was inside the
+    /// Make several documents into one. The first one gets the text, notes, synopses
+    /// and sticky notes of all of them, in the order given, and whatever was inside the
     /// others. The others go to the trash with their own text still in them, and
     /// the first gets a snapshot of how it was. So nothing here is ever lost.
     pub fn merge(&mut self, ids: &[NodeId]) -> Result<NodeId> {
@@ -268,11 +362,14 @@ impl Project {
         self.write_notes(*first, &all_notes)?;
         self.write_document(*first, &text)?;
         let done = self.change(|m| {
-            let mut synopses = vec![m.find(*first).ok_or(Error::NoSuchDocument)?.synopsis.clone()];
+            let node = m.find(*first).ok_or(Error::NoSuchDocument)?;
+            let mut synopses = vec![node.synopsis.clone()];
+            let mut stickies = vec![node.sticky.clone()];
             for (nth, id) in rest.iter().enumerate() {
                 let (parent, index) = tree::locate(&m.binder, *id).ok_or(Error::NoSuchDocument)?;
                 let mut node = tree::take(&mut m.binder, *id).expect("we just found it");
                 synopses.push(node.synopsis.clone());
+                stickies.push(node.sticky.clone());
                 // Its children go where it stood if it was inside the first one,
                 // and otherwise after the first one's own.
                 let children = std::mem::take(&mut node.children);
@@ -281,7 +378,9 @@ impl Project {
                 to.splice(at..at, children);
                 m.trash.insert(nth, Trashed { parent, index, node });
             }
-            m.find_mut(*first).ok_or(Error::NoSuchDocument)?.synopsis = join(&synopses, "\n");
+            let node = m.find_mut(*first).ok_or(Error::NoSuchDocument)?;
+            node.synopsis = join(&synopses, "\n");
+            node.sticky = join(&stickies, "\n");
             tree::check_depth(&m.binder)
         });
         if let Err(e) = done {
@@ -459,6 +558,10 @@ impl Node {
             title: title.trim().to_owned(),
             kind: Kind::Text,
             synopsis: String::new(),
+            sticky: String::new(),
+            color: None,
+            color_inside: false,
+            status: None,
             children: Vec::new(),
             extra: Map::new(),
         }

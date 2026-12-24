@@ -12,7 +12,7 @@
 
 import { type Editor, Extension, type Extensions, getSchema, Node } from "@tiptap/core";
 import { isHistoryTransaction } from "@tiptap/pm/history";
-import { DOMParser, Fragment, type Node as Doc, type ResolvedPos, Slice } from "@tiptap/pm/model";
+import { Fragment, type Node as Doc, type ResolvedPos, Slice } from "@tiptap/pm/model";
 import {
   AllSelection,
   type EditorState,
@@ -24,9 +24,7 @@ import {
 } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
-import { parseOptions, starterOptions, toHtml } from "./html";
-import { SearchMarks } from "./marks";
-import { SteadyEnter, SteadyUndo } from "./steady";
+import { readInto, sharedExtensions, starterOptions, toHtml } from "./html";
 
 export interface SceneText {
   id: string;
@@ -37,6 +35,8 @@ export interface SceneTitle {
   title: string;
   /** 0 for the outermost ones on this page. */
   level: number;
+  /** Code looks like code here too. */
+  kind: string;
 }
 
 const Page = Node.create({ name: "doc", topNode: true, content: "scene+" });
@@ -88,7 +88,7 @@ export function changedScenes(before: Doc, after: Doc): Doc[] {
 }
 
 /** Does the selection reach from one scene into another? */
-function spansScenes({ selection: { $from, $to, empty } }: EditorState): boolean {
+export function spansScenes({ selection: { $from, $to, empty } }: EditorState): boolean {
   if (empty) return false;
   return !$from.depth || !$to.depth || $from.index(0) !== $to.index(0);
 }
@@ -267,10 +267,11 @@ const titleKey = new PluginKey<{ titles: Titles; painted: DecorationSet }>("titl
 
 function paintTitles(doc: Doc, titles: Titles) {
   const painted = sceneSpots(doc).map((s) => {
-    const { title, level } = titles.get(s.id) ?? { title: "", level: 0 };
+    const { title, level, kind } = titles.get(s.id) ?? { title: "", level: 0, kind: "text" };
     return Decoration.node(s.start - 1, s.end + 1, {
       "data-title": title,
       "data-level": String(Math.min(level, 2)),
+      "data-kind": kind,
     });
   });
   return { titles, painted: DecorationSet.create(doc, painted) };
@@ -284,7 +285,14 @@ const titles = () =>
       apply(tr, now) {
         const fresh: Titles | undefined = tr.getMeta(titleKey);
         if (fresh) return paintTitles(tr.doc, fresh);
-        return tr.docChanged ? { ...now, painted: now.painted.map(tr.mapping, tr.doc) } : now;
+        if (!tr.docChanged) return now;
+        // Moving them along is quick, but a change that replaces a scene from edge to
+        // edge, as some undos do, takes its title off. Then paint them again.
+        const painted = now.painted.map(tr.mapping, tr.doc);
+        const spots = sceneSpots(tr.doc);
+        const there = new Set(painted.find().map((d) => `${d.from} ${d.to}`));
+        const all = spots.every((s) => there.has(`${s.start - 1} ${s.end + 1}`));
+        return all ? { ...now, painted } : paintTitles(tr.doc, now.titles);
       },
     },
     props: { decorations: (state) => titleKey.getState(state)?.painted },
@@ -298,9 +306,7 @@ export const flowExtensions: Extensions = [
   StarterKit.configure({ ...starterOptions, document: false, trailingNode: false }),
   Page,
   Scene,
-  SearchMarks,
-  SteadyUndo,
-  SteadyEnter,
+  ...sharedExtensions,
   Extension.create({ name: "seams", priority: 1000, addProseMirrorPlugins: () => [seams(), titles()] }),
   Extension.create({ name: "lastWord", priority: 1, addProseMirrorPlugins: () => [lastWord()] }),
 ];
@@ -309,11 +315,8 @@ const schema = getSchema(flowExtensions);
 
 /** Put documents next to each other as the contents of one long page. */
 export function joinScenes(scenes: SceneText[]) {
-  const parser = DOMParser.fromSchema(schema);
-  const content = scenes.map(({ id, html }) => {
-    const body = new window.DOMParser().parseFromString(`<body>${html}</body>`, "text/html").body;
-    return parser.parse(body, { ...parseOptions, topNode: schema.nodes.scene!.create({ id }) }).toJSON();
-  });
+  const scene = schema.nodes.scene!;
+  const content = scenes.map(({ id, html }) => readInto(scene.create({ id }), html));
   return { type: "doc", content };
 }
 

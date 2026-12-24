@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Manifest, Place } from "./api";
 import { Icon } from "./Icon";
-import { Menu, type MenuItem } from "./Menu";
+import { iconOf, type LabelActions, labelChoices, StatusMark } from "./labels";
+import { Menu, type MenuEntry } from "./Menu";
 import {
   binderRows,
   type Drop,
@@ -24,7 +25,7 @@ import {
 const INDENT = 16; // the same number is in style.css as --indent
 
 /** What the binder can ask for. Workspace does the actual work. */
-export interface BinderActions {
+export interface BinderActions extends LabelActions {
   /** Show these. One, or several as one continuous text. */
   pick: (ids: string[]) => void;
   /** Put the cursor in the text. */
@@ -38,6 +39,10 @@ export interface BinderActions {
   deleteForever: (id: string) => void;
   emptyTrash: () => void;
   undo: () => void;
+  /** Show the whole book as one text. */
+  read: () => void;
+  /** The eye: leave these out of the long page, or let them back in. */
+  hide: (ids: string[], hidden: boolean) => void;
 }
 
 interface Props {
@@ -48,6 +53,8 @@ interface Props {
   here: string | null;
   open: ReadonlySet<string>;
   setOpen: (id: string, open: boolean) => void;
+  /** What the eye leaves out of the long page. */
+  hidden: ReadonlySet<string>;
   actions: BinderActions;
 }
 
@@ -59,8 +66,8 @@ interface Drag {
   drop: Drop | typeof TRASH | null;
 }
 
-export function Binder({ manifest, picked, here, open, setOpen, actions }: Props) {
-  const inBinder = binderRows(manifest, open);
+export function Binder({ manifest, picked, here, open, setOpen, hidden, actions }: Props) {
+  const inBinder = binderRows(manifest, open, hidden);
   const inTrash = trashRows(manifest, open);
   const rows = [...inBinder, ...inTrash];
 
@@ -116,7 +123,8 @@ export function Binder({ manifest, picked, here, open, setOpen, actions }: Props
     putKeyboardOn(id);
     if (id === TRASH) return;
     anchor.current = id;
-    if (several || picked[0] !== id) actions.pick([id]);
+    // The project can be on the page in two ways, so there it's always worth asking.
+    if (several || picked[0] !== id || id === PROJECT) actions.pick([id]);
   }
 
   /** Ctrl+click: add this one, or take it off again. */
@@ -230,17 +238,19 @@ export function Binder({ manifest, picked, here, open, setOpen, actions }: Props
     const id = element?.dataset.id ?? null;
     // On one of several that are picked, the menu is about all of them.
     if (id && allWith(id).length > 1) putKeyboardOn(id);
+    else if (id && !several && picked[0] === id) putKeyboardOn(id);
     else if (id) goTo(id);
     // The keyboard's menu key gives no position, so use the row's.
     const box = e.clientX || e.clientY ? null : element?.getBoundingClientRect();
     setMenu({ x: box ? box.left + 32 : e.clientX, y: box ? box.bottom : e.clientY, id });
   }
 
-  function menuFor(id: string | null): (MenuItem | null)[] {
+  function menuFor(id: string | null): MenuEntry[] {
     if (id === null) return [{ label: "New document", run: () => actions.add("end") }];
     if (id === PROJECT) {
       return [
         { label: "New document", run: () => actions.add("end") },
+        { label: "Read it all as one text", keys: "Ctrl+1", run: actions.read },
         { label: "Rename project", keys: "F2", run: () => setRenaming(PROJECT) },
       ];
     }
@@ -248,6 +258,8 @@ export function Binder({ manifest, picked, here, open, setOpen, actions }: Props
     if (ids.length > 1) {
       return [
         { label: `Merge ${ids.length} documents`, run: () => actions.merge(ids) },
+        null,
+        ...labelChoices(manifest, ids, actions),
         null,
         { label: `Move ${ids.length} to trash`, keys: "Del", run: () => actions.trash(ids) },
       ];
@@ -265,7 +277,13 @@ export function Binder({ manifest, picked, here, open, setOpen, actions }: Props
       { label: "New document below", keys: "Ctrl+N", run: () => actions.add({ after: id }) },
       { label: "New document inside", keys: "Ctrl+Shift+N", run: () => actions.add({ inside: id }) },
       null,
+      ...labelChoices(manifest, [id], actions),
+      null,
       { label: "Rename", keys: "F2", run: () => setRenaming(id) },
+      {
+        label: hidden.has(id) ? "Show in the long page" : "Hide from the long page",
+        run: () => actions.hide([id], !hidden.has(id)),
+      },
       { label: "Move to trash", keys: "Del", run: () => actions.trash([id]) },
     ];
   }
@@ -296,6 +314,10 @@ export function Binder({ manifest, picked, here, open, setOpen, actions }: Props
         data-into={row.id === into || undefined}
         data-line={!row.inTrash ? lineHere : undefined}
         data-moving={drag?.ids.includes(row.id) || undefined}
+        data-color={row.color}
+        data-weak={row.weak || undefined}
+        data-hidden={row.hidden}
+        data-part={(row.hasChildren && !isTrash) || undefined}
         style={{ "--depth": row.depth, "--line": line?.depth } as React.CSSProperties}
         onClick={(e) => {
           if (wasDragged() || renaming === row.id) return;
@@ -329,6 +351,7 @@ export function Binder({ manifest, picked, here, open, setOpen, actions }: Props
           <Icon name="chevron" />
         </button>
         <Icon name={iconFor(row)} />
+        {row.status && <StatusMark status={row.status} />}
         {renaming === row.id ? (
           <RenameBox
             title={row.title}
@@ -342,6 +365,30 @@ export function Binder({ manifest, picked, here, open, setOpen, actions }: Props
           <span>{row.title}</span>
         )}
         {isTrash && row.hasChildren && <small>{manifest.trash!.length}</small>}
+        {!row.inTrash && row.id !== PROJECT && (
+          <button
+            className="eye"
+            tabIndex={-1}
+            // Shut because of something around it? Then that's the eye to open.
+            disabled={row.hidden === "along"}
+            aria-pressed={!!row.hidden}
+            title={
+              row.hidden === "along"
+                ? "Hidden along with what it's inside"
+                : row.hidden
+                  ? "Show in the long page again"
+                  : "Hide from the long page (Ctrl+1)"
+            }
+            onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              actions.hide(allWith(row.id), !row.hidden);
+            }}
+          >
+            <Icon name={row.hidden ? "eyeShut" : "eye"} />
+          </button>
+        )}
       </div>
     );
   }
@@ -373,7 +420,7 @@ export function Binder({ manifest, picked, here, open, setOpen, actions }: Props
 }
 
 const iconFor = (row: Row) =>
-  row.id === TRASH ? "trash" : row.id === PROJECT ? "book" : row.hasChildren ? "pages" : "page";
+  row.id === TRASH ? "trash" : row.id === PROJECT ? "book" : iconOf(row.kind, row.hasChildren);
 
 /** One piece of the tree lines: │, ├ or └. */
 function Guide(props: { column: number; end?: boolean; branch?: "short" | "long" }) {

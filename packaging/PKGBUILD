@@ -11,10 +11,10 @@
 _repo="$(realpath "$startdir/..")"
 
 pkgname=ritfang
-# 0.4.0.r5.gabc1234 = five commits in, at commit abc1234, so pacman can tell the
+# 0.5.0.r5.gabc1234 = five commits in, at commit abc1234, so pacman can tell the
 # versions apart. Arch usually does this in a pkgver() function, but that edits
 # this very file, and then the next `git pull` would refuse to run.
-pkgver="0.4.0.r$(git -C "$_repo" rev-list --count HEAD).g$(git -C "$_repo" rev-parse --short HEAD)"
+pkgver="0.5.0.r$(git -C "$_repo" rev-list --count HEAD).g$(git -C "$_repo" rev-parse --short HEAD)"
 pkgrel=1
 pkgdesc="A writing app for long projects made of small pieces"
 arch=('x86_64')

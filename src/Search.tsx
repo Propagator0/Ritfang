@@ -96,7 +96,9 @@ export function Results({ query, current, fresh, save, onPick, onLeave }: Props)
             {f.count > 1 && <small>{f.count}</small>}
             {f.snippet && (
               <span>
-                {f.snippet.place !== "text" && <em>{f.snippet.place}: </em>}
+                {f.snippet.place !== "text" && (
+                  <em>{f.snippet.place === "sticky" ? "sticky note" : f.snippet.place}: </em>
+                )}
                 {f.snippet.before}
                 <mark>{f.snippet.hit}</mark>
                 {f.snippet.after}

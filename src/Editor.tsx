@@ -1,13 +1,17 @@
 import type { Editor as TipTap } from "@tiptap/react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
-import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type RefObject, useContext, useEffect, useLayoutEffect, useRef } from "react";
 import { Icon, type IconName } from "./Icon";
+import { LookContext } from "./look";
 import { center, goToNext, markAll } from "./marks";
-import { countWords, extensions, parseOptions, toHtml } from "./html";
+import { countWords, extensions, openHtml, toHtml } from "./html";
+import { Ruler } from "./Ruler";
 
 interface Props {
   id: string;
   html: string;
+  /** "code" gets the letters code is written in. */
+  kind: string;
   /** Put the cursor in the text when it opens. */
   focus: boolean;
   /** Search words to light up. */
@@ -37,8 +41,7 @@ export function Editor(props: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const editor = useEditor({
     extensions,
-    content: html,
-    parseOptions,
+    content: openHtml(html),
     editorProps: { attributes: { class: "page", "aria-label": "Text", spellcheck: "false" } },
     onCreate: ({ editor }) => onWords(words(editor)),
     onUpdate: ({ editor }) => {
@@ -75,12 +78,12 @@ export function Editor(props: Props) {
   return (
     <Frame editor={editor} scroller={scroller} before={props.before} after={props.after}>
       {title}
-      <EditorContent editor={editor} />
+      <EditorContent editor={editor} data-kind={props.kind} />
     </Frame>
   );
 }
 
-/** The toolbar, and below it the part that scrolls. */
+/** The toolbar, the ruler, and below them the part that scrolls. */
 export function Frame(props: {
   editor: TipTap;
   scroller: RefObject<HTMLDivElement | null>;
@@ -88,6 +91,26 @@ export function Frame(props: {
   after: ReactNode;
   children: ReactNode;
 }) {
+  const { zoom, ruler } = useContext(LookContext);
+
+  // Zooming keeps what's in the middle in the middle. Everything on the page grows by
+  // the same amount, so the place to scroll to can simply be worked out.
+  const scrolled = useRef(0);
+  const zoomed = useRef(zoom);
+  useLayoutEffect(() => {
+    const page = props.scroller.current!;
+    const remember = () => void (scrolled.current = page.scrollTop);
+    page.addEventListener("scroll", remember, { passive: true });
+    return () => page.removeEventListener("scroll", remember);
+  }, [props.scroller]);
+  useLayoutEffect(() => {
+    if (zoomed.current === zoom) return;
+    const page = props.scroller.current!;
+    const middle = page.clientHeight / 2;
+    page.scrollTop = ((scrolled.current + middle) * zoom) / zoomed.current - middle;
+    zoomed.current = zoom;
+  }, [zoom, props.scroller]);
+
   return (
     <>
       <div className="toolbar">
@@ -95,6 +118,7 @@ export function Frame(props: {
         <Tools editor={props.editor} />
         {props.after}
       </div>
+      {ruler && <Ruler editor={props.editor} />}
       <div className="scroll" ref={props.scroller}>
         {props.children}
       </div>

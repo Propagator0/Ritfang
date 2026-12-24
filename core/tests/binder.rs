@@ -3,7 +3,7 @@
 //! Each test draws the binder as text: `a(b c(d)) e | x` means a holds b and c,
 //! c holds d, e stands alone, and x is in the trash.
 
-use ritfang_core::{Error, Node, NodeId, Place, Project};
+use ritfang_core::{Color, Error, Kind, Node, NodeId, Place, Project, Status};
 use std::collections::HashMap;
 
 struct Desk {
@@ -266,4 +266,53 @@ fn the_project_can_be_renamed_and_its_folder_stays() {
 /// An id that belongs to nothing.
 fn uuid() -> NodeId {
     "00000000-0000-4000-8000-000000000000".parse().unwrap()
+}
+
+#[test]
+fn color_everything_inside_and_take_it_off_again() {
+    let mut desk = Desk::new();
+    let [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map(|n| desk.id(n));
+    let look = |desk: &Desk, id| {
+        fn find(nodes: &[Node], id: NodeId) -> Option<&Node> {
+            nodes.iter().find_map(|n| if n.id == id { Some(n) } else { find(&n.children, id) })
+        }
+        let n = find(&desk.project.manifest().binder, id).unwrap();
+        (n.color, n.color_inside)
+    };
+    desk.project.set_color(&[b, d, e], Some(Color::Green), false).unwrap();
+    desk.project.set_color(&[a], Some(Color::Blue), true).unwrap();
+    assert_eq!(look(&desk, a), (Some(Color::Blue), true));
+    // One color was asked for, so the ones inside gave up their own.
+    assert_eq!([b, c, d].map(|id| look(&desk, id)), [(None, false); 3]);
+    assert_eq!(look(&desk, e), (Some(Color::Green), false));
+
+    // One of them may still stand out afterwards.
+    desk.project.set_color(&[c], Some(Color::Pink), false).unwrap();
+    assert_eq!(look(&desk, c), (Some(Color::Pink), false));
+    desk.project.set_color(&[a], None, false).unwrap();
+    assert_eq!(look(&desk, a), (None, false));
+    assert_eq!(look(&desk, c), (Some(Color::Pink), false));
+}
+
+#[test]
+fn status_kind_and_sticky_notes_survive_reopening() {
+    let mut desk = Desk::new();
+    let [a, d] = ["a", "d"].map(|n| desk.id(n));
+    desk.project.set_status(&[a, d], Some(Status::FirstDraft)).unwrap();
+    desk.project.set_kind(&[d], Kind::Code).unwrap();
+    desk.project.set_sticky(Some(d), "Hattur?").unwrap();
+    desk.project.set_sticky(None, "Öll bókin").unwrap();
+    // One unknown among them, and none of them change.
+    let stranger = NodeId::from_u128(7);
+    assert!(desk.project.set_status(&[a, stranger], None).is_err());
+
+    let before = desk.project.manifest().clone();
+    let folder = desk.project.folder().to_owned();
+    let Desk { project, _dir, .. } = desk;
+    drop(project);
+    let again = Project::open(&folder).unwrap();
+    assert_eq!(again.manifest(), &before);
+    assert_eq!(again.manifest().binder[0].status, Some(Status::FirstDraft));
+    let json = std::fs::read_to_string(folder.join("project.json")).unwrap();
+    assert!(json.contains("\"first-draft\"") && json.contains("Öll bókin"));
 }
