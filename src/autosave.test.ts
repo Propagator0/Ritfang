@@ -63,3 +63,33 @@ test("two flushes at once never write at the same time", async () => {
   await vi.advanceTimersByTimeAsync(500);
   expect(await all).toEqual([true, true, true]);
 });
+
+test("one edit in many scenes saves every one of them", async () => {
+  const disk = new Map<string, string>();
+  const { saver, states } = setup(async (id, html) => {
+    if (id === "b" && !disk.has("fixed")) throw "b is stuck";
+    disk.set(id, html);
+  });
+  for (const id of ["a", "b", "c"]) saver.changed(id, () => `${id}1`);
+  saver.changed("a", () => "a2");
+  expect(await saver.flush()).toBe(false);
+  // One stuck file doesn't hold up the others, and nothing is forgotten.
+  expect([disk.get("a"), disk.get("b"), disk.get("c")]).toEqual(["a2", undefined, "c1"]);
+  expect(states.at(-1)).toEqual({ error: "b is stuck" });
+  expect([saver.busy, saver.pending("b"), saver.pending("a")]).toEqual([true, "b1", undefined]);
+  disk.set("fixed", "");
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(disk.get("b")).toBe("b1");
+  expect([saver.busy, states.at(-1)]).toEqual([false, "saved"]);
+});
+
+test("text on its way to the disk still counts as the newest", async () => {
+  let finish = () => {};
+  const { saver } = setup(() => new Promise((r) => (finish = r)));
+  saver.changed("a", () => "one");
+  const flushed = saver.flush();
+  expect([saver.busy, saver.pending("a")]).toEqual([true, "one"]);
+  finish();
+  await flushed;
+  expect([saver.busy, saver.pending("a")]).toEqual([false, undefined]);
+});

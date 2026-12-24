@@ -1,11 +1,17 @@
 import type { Extensions } from "@tiptap/core";
 import { getHTMLFromFragment } from "@tiptap/core";
 import type { Node as Doc } from "@tiptap/pm/model";
-import StarterKit from "@tiptap/starter-kit";
+import StarterKit, { type StarterKitOptions } from "@tiptap/starter-kit";
 import { SearchMarks } from "./marks";
 
+/** Shared by the ordinary page and the long one, so a text means the same in both. */
+export const starterOptions: Partial<StarterKitOptions> = {
+  heading: { levels: [1, 2, 3] },
+  link: { openOnClick: false },
+};
+
 export const extensions: Extensions = [
-  StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false } }),
+  StarterKit.configure(starterOptions),
   SearchMarks,
 ];
 
@@ -14,9 +20,12 @@ export const parseOptions = { preserveWhitespace: true } as const;
 
 /** The HTML for a document file: one paragraph per line, so it reads well in Kate. */
 export function toHtml(doc: Doc): string {
-  return getHTMLFromFragment(doc.content, doc.type.schema).replace(
-    /<\/(?:p|h[1-6]|ul|ol|li|blockquote|pre)>|<hr>/g,
-    "$&\n",
+  return (
+    getHTMLFromFragment(doc.content, doc.type.schema)
+      // A code block turned back into ordinary text still has its plain line ends in
+      // it. HTML would read those as spaces, so say what they are.
+      .replace(/<pre>[^]*?<\/pre>|\n/g, (found) => (found === "\n" ? "<br>" : found))
+      .replace(/<\/(?:p|h[1-6]|ul|ol|li|blockquote|pre)>|<hr>/g, "$&\n")
   );
 }
 

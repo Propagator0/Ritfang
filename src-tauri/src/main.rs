@@ -118,13 +118,23 @@ fn rename_document(open: State<Open>, id: NodeId, title: &str) -> Answer<Manifes
 }
 
 #[tauri::command(async)]
-fn move_document(open: State<Open>, id: NodeId, place: Place) -> Answer<Manifest> {
-    open.change(|p| p.move_node(id, place))
+fn rename_project(open: State<Open>, title: &str) -> Answer<Manifest> {
+    open.change(|p| p.rename_project(title))
 }
 
 #[tauri::command(async)]
-fn trash_document(open: State<Open>, id: NodeId) -> Answer<Manifest> {
-    open.change(|p| p.trash(id))
+fn move_documents(open: State<Open>, ids: Vec<NodeId>, place: Place) -> Answer<Manifest> {
+    open.change(|p| p.move_nodes(&ids, place))
+}
+
+#[tauri::command(async)]
+fn merge_documents(open: State<Open>, ids: Vec<NodeId>) -> Answer<Manifest> {
+    open.change(|p| p.merge(&ids).map(drop))
+}
+
+#[tauri::command(async)]
+fn trash_documents(open: State<Open>, ids: Vec<NodeId>) -> Answer<Manifest> {
+    open.change(|p| p.trash(&ids))
 }
 
 #[tauri::command(async)]
@@ -145,6 +155,24 @@ fn empty_trash(open: State<Open>) -> Answer<Manifest> {
 #[tauri::command(async)]
 fn read_document(open: State<Open>, id: NodeId) -> Answer<String> {
     open.with(|p| p.read_document(id))
+}
+
+/// The text of many documents in one go, or for each what went wrong. One missing
+/// file must not keep you from the rest of the book.
+#[derive(Serialize)]
+struct Loaded {
+    id: NodeId,
+    html: Option<String>,
+    error: Option<String>,
+}
+
+#[tauri::command(async)]
+fn read_documents(open: State<Open>, ids: Vec<NodeId>) -> Answer<Vec<Loaded>> {
+    let load = |p: &Project, id| match p.read_document(id) {
+        Ok(html) => Loaded { id, html: Some(html), error: None },
+        Err(e) => Loaded { id, html: None, error: Some(e.to_string()) },
+    };
+    open.with(|p| Ok(ids.into_iter().map(|id| load(p, id)).collect()))
 }
 
 #[tauri::command(async)]
@@ -262,12 +290,15 @@ fn main() {
             close_project,
             add_document,
             rename_document,
-            move_document,
-            trash_document,
+            rename_project,
+            move_documents,
+            merge_documents,
+            trash_documents,
             put_back,
             delete_forever,
             empty_trash,
             read_document,
+            read_documents,
             write_document,
             set_synopsis,
             read_notes,

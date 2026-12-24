@@ -19,6 +19,15 @@ test("saving and reopening changes nothing", () => {
   expect(load(toHtml(once)).toJSON()).toEqual(once.toJSON());
 });
 
+test("line breaks survive when code becomes ordinary text", () => {
+  const html = "<pre><code>eitt\n  tvö</code></pre>\n<p>þrjú</p>\n";
+  const editor = new Editor({ extensions, content: html, parseOptions });
+  expect(toHtml(editor.state.doc)).toBe(html);
+  editor.commands.setTextSelection(3);
+  editor.commands.clearNodes();
+  expect(toHtml(editor.state.doc)).toBe("<p>eitt<br>  tvö</p>\n<p>þrjú</p>\n");
+});
+
 test("counts words the way a writer would", () => {
   expect(countWords("")).toBe(0);
   expect(countWords("  Það var — einu sinni …\nKartafla don't ")).toBe(6);

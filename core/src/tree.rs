@@ -34,22 +34,50 @@ impl Place {
 }
 
 pub(crate) fn insert(binder: &mut Vec<Node>, node: Node, place: Place) -> Result<()> {
+    let (parent, index) = spot(binder, place)?;
+    children_mut(binder, parent).insert(index, node);
+    check_depth(binder)
+}
+
+/// A place as a parent (None for the top level) and a position among its children.
+pub(crate) fn spot(binder: &[Node], place: Place) -> Result<(Option<NodeId>, usize)> {
     match place {
-        Place::End => binder.push(node),
-        Place::Inside(id) => find_mut(binder, id).ok_or(Error::NoSuchDocument)?.children.push(node),
-        Place::Before(id) | Place::After(id) => {
+        Place::End => Ok((None, binder.len())),
+        Place::Inside(id) => {
+            let node = find(binder, id).ok_or(Error::NoSuchDocument)?;
+            Ok((Some(id), node.children.len()))
+        }
+        Place::Before(id) => locate(binder, id).ok_or(Error::NoSuchDocument),
+        Place::After(id) => {
             let (parent, index) = locate(binder, id).ok_or(Error::NoSuchDocument)?;
-            let siblings = match parent {
-                Some(p) => &mut find_mut(binder, p).expect("locate just found it").children,
-                None => &mut *binder,
-            };
-            siblings.insert(index + usize::from(matches!(place, Place::After(_))), node);
+            Ok((parent, index + 1))
         }
     }
-    if binder.iter().map(height).max().unwrap_or(0) > MAX_DEPTH {
-        return Err(Error::TooDeep);
+}
+
+pub(crate) fn check_depth(binder: &[Node]) -> Result<()> {
+    let deepest = binder.iter().map(height).max().unwrap_or(0);
+    if deepest > MAX_DEPTH { Err(Error::TooDeep) } else { Ok(()) }
+}
+
+/// The children of a node, or the top level for None. The parent must be there.
+pub(crate) fn children(binder: &[Node], parent: Option<NodeId>) -> &[Node] {
+    match parent {
+        Some(p) => &find(binder, p).expect("the parent is in the binder").children,
+        None => binder,
     }
-    Ok(())
+}
+
+pub(crate) fn children_mut(binder: &mut Vec<Node>, parent: Option<NodeId>) -> &mut Vec<Node> {
+    match parent {
+        Some(p) => &mut find_mut(binder, p).expect("the parent is in the binder").children,
+        None => binder,
+    }
+}
+
+/// Is `id` this node, or anywhere inside it?
+pub(crate) fn contains(node: &Node, id: NodeId) -> bool {
+    node.id == id || find(&node.children, id).is_some()
 }
 
 pub(crate) fn find(nodes: &[Node], id: NodeId) -> Option<&Node> {

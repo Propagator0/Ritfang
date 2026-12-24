@@ -28,7 +28,7 @@ fn main() {
         // Rename and move too, so project.json is also in danger.
         project.rename(id, &version.to_string()).expect("rename");
         let place = if version.is_multiple_of(2) { Place::Inside(id) } else { Place::End };
-        project.move_node(other, place).expect("move");
+        project.move_nodes(&[other], place).expect("move");
         writeln!(out, "{version}").and_then(|_| out.flush()).expect("print");
     }
 }

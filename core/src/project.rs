@@ -178,31 +178,119 @@ impl Project {
         })
     }
 
-    /// Move a node, with everything inside it. Also works on something in the
-    /// trash, which is how dragging things back out works.
-    pub fn move_node(&mut self, id: NodeId, place: Place) -> Result<()> {
-        if place.target() == Some(id) {
-            return Ok(()); // next to itself is where it already is
+    /// The project's own name. The folder keeps the name it was made with, so
+    /// nothing that points to it breaks.
+    pub fn rename_project(&mut self, title: &str) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(Error::EmptyTitle);
         }
         self.change(|m| {
-            let node = m.take(id).ok_or(Error::NoSuchDocument)?;
-            if place.target().is_some_and(|t| tree::find(&node.children, t).is_some()) {
-                return Err(Error::InsideItself);
-            }
-            tree::insert(&mut m.binder, node, place)
+            m.title = title.to_owned();
+            Ok(())
         })
     }
 
-    /// Move a node to the trash. Nothing is deleted.
-    pub fn trash(&mut self, id: NodeId) -> Result<()> {
+    /// Move nodes, with everything inside them, so they stand next to each other
+    /// in the order given. All of them move or none do. Also works on things in
+    /// the trash, which is how dragging them back out works.
+    pub fn move_nodes(&mut self, ids: &[NodeId], place: Place) -> Result<()> {
+        if ids == place.target().as_slice() {
+            return Ok(()); // next to itself is where it already is
+        }
         self.change(|m| {
-            let Some((parent, index)) = tree::locate(&m.binder, id) else {
-                return if m.contains(id) { Ok(()) } else { Err(Error::NoSuchDocument) };
-            };
-            let node = tree::take(&mut m.binder, id).expect("we just found it");
-            m.trash.insert(0, Trashed { parent, index, node });
+            let ids = m.outermost(ids)?;
+            // Work out the spot before taking anything away, while the neighbor it
+            // is named after is sure to be there. It may be one of those moving.
+            let (parent, mut index) = tree::spot(&m.binder, place)?;
+            if let Some(p) = parent
+                && ids.iter().any(|id| m.find(*id).is_some_and(|n| tree::contains(n, p)))
+            {
+                return Err(Error::InsideItself);
+            }
+            // Everything that leaves from above the spot shifts it up by one.
+            index -= tree::children(&m.binder, parent)[..index]
+                .iter()
+                .filter(|n| ids.contains(&n.id))
+                .count();
+            let nodes: Vec<Node> = ids.iter().filter_map(|id| m.take(*id)).collect();
+            tree::children_mut(&mut m.binder, parent).splice(index..index, nodes);
+            tree::check_depth(&m.binder)
+        })
+    }
+
+    /// Move nodes to the trash. Nothing is deleted.
+    pub fn trash(&mut self, ids: &[NodeId]) -> Result<()> {
+        self.change(|m| {
+            let mut going = Vec::new();
+            for id in m.outermost(ids)? {
+                // What's in the trash already just stays there.
+                if let Some((parent, index)) = tree::locate(&m.binder, id) {
+                    going.push((id, parent, index));
+                }
+            }
+            for (at, (id, parent, index)) in going.into_iter().enumerate() {
+                let node = tree::take(&mut m.binder, id).expect("we just found it");
+                m.trash.insert(at, Trashed { parent, index, node });
+            }
             Ok(())
         })
+    }
+
+    /// Make several documents into one. The first one gets the text, notes and
+    /// synopses of all of them, in the order given, and whatever was inside the
+    /// others. The others go to the trash with their own text still in them, and
+    /// the first gets a snapshot of how it was. So nothing here is ever lost.
+    pub fn merge(&mut self, ids: &[NodeId]) -> Result<NodeId> {
+        let [first, rest @ ..] = ids else { return Err(Error::NoSuchDocument) };
+        if rest.is_empty() || ids.iter().any(|id| tree::find(&self.manifest.binder, *id).is_none())
+        {
+            return Err(Error::NoSuchDocument);
+        }
+        // Read everything before changing anything. If one can't be read, we stop
+        // here and nothing has happened.
+        let texts = ids.iter().map(|id| self.read_document(*id)).collect::<Result<Vec<_>>>()?;
+        let notes = ids.iter().map(|id| self.read_notes(*id)).collect::<Result<Vec<_>>>()?;
+
+        let blank = |t: &&String| !matches!(t.trim(), "" | "<p></p>");
+        let mut text = String::new();
+        for t in texts.iter().filter(blank) {
+            text.push_str(t.trim_end_matches('\n'));
+            text.push('\n');
+        }
+        let all_notes = join(&notes, "\n\n");
+
+        if blank(&&texts[0]) {
+            self.take_snapshot(*first, "Before merging")?;
+        }
+        // Text first, binder second, as always. A crash in between leaves some
+        // text in two places, which beats leaving it in none.
+        self.write_notes(*first, &all_notes)?;
+        self.write_document(*first, &text)?;
+        let done = self.change(|m| {
+            let mut synopses = vec![m.find(*first).ok_or(Error::NoSuchDocument)?.synopsis.clone()];
+            for (nth, id) in rest.iter().enumerate() {
+                let (parent, index) = tree::locate(&m.binder, *id).ok_or(Error::NoSuchDocument)?;
+                let mut node = tree::take(&mut m.binder, *id).expect("we just found it");
+                synopses.push(node.synopsis.clone());
+                // Its children go where it stood if it was inside the first one,
+                // and otherwise after the first one's own.
+                let children = std::mem::take(&mut node.children);
+                let to = tree::children_mut(&mut m.binder, Some(*first));
+                let at = if parent == Some(*first) { index } else { to.len() };
+                to.splice(at..at, children);
+                m.trash.insert(nth, Trashed { parent, index, node });
+            }
+            m.find_mut(*first).ok_or(Error::NoSuchDocument)?.synopsis = join(&synopses, "\n");
+            tree::check_depth(&m.binder)
+        });
+        if let Err(e) = done {
+            // Refused, or the binder couldn't be saved: take the text back out.
+            let _ = self.write_document(*first, &texts[0]);
+            let _ = self.write_notes(*first, &notes[0]);
+            return Err(e);
+        }
+        Ok(*first)
     }
 
     /// Take something out of the trash and put it back where it was. If that
@@ -392,6 +480,29 @@ impl Manifest {
         self.ids().contains(&id)
     }
 
+    fn find(&self, id: NodeId) -> Option<&Node> {
+        tree::find(&self.binder, id).or_else(|| {
+            self.trash.iter().find_map(|t| tree::find(std::slice::from_ref(&t.node), id))
+        })
+    }
+
+    /// Leave out whatever is inside something else on the list: it comes along
+    /// anyway. An unknown id is an error.
+    fn outermost(&self, ids: &[NodeId]) -> Result<Vec<NodeId>> {
+        let nodes = ids
+            .iter()
+            .map(|id| self.find(*id).ok_or(Error::NoSuchDocument))
+            .collect::<Result<Vec<_>>>()?;
+        let mut kept: Vec<NodeId> = Vec::new();
+        for id in ids {
+            let inside = nodes.iter().any(|n| n.id != *id && tree::contains(n, *id));
+            if !inside && !kept.contains(id) {
+                kept.push(*id);
+            }
+        }
+        Ok(kept)
+    }
+
     fn find_mut(&mut self, id: NodeId) -> Option<&mut Node> {
         tree::find_mut(&mut self.binder, id).or_else(|| {
             self.trash
@@ -409,6 +520,12 @@ impl Manifest {
         }
         self.trash.iter_mut().find_map(|t| tree::take(&mut t.node.children, id))
     }
+}
+
+/// Join the parts that have something in them.
+fn join(parts: &[String], between: &str) -> String {
+    let parts: Vec<&str> = parts.iter().map(|p| p.trim_end()).filter(|p| !p.is_empty()).collect();
+    parts.join(between)
 }
 
 /// Turn a title into a folder name: `Hvað/hvar?` becomes `Hvað-hvar?.ritfang`.

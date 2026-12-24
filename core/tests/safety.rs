@@ -67,7 +67,7 @@ fn notes_and_synopsis_are_kept_and_go_when_deleted() {
     let mut p = Project::open(&folder).unwrap();
     assert_eq!(p.read_notes(id).unwrap(), "Muna:\n  hattur");
     assert_eq!(p.manifest().binder[0].synopsis, "Tína fer");
-    p.trash(id).unwrap();
+    p.trash(&[id]).unwrap();
     assert_eq!(p.snapshots(id).unwrap().len(), 1);
     p.empty_trash().unwrap();
     for sub in ["docs", "notes", "snapshots"] {
@@ -164,7 +164,7 @@ fn search_finds_what_a_person_would() {
     let found = p.search("bók");
     assert_eq!(found[0].snippet.as_ref().unwrap().place, "notes");
 
-    p.trash(a).unwrap();
+    p.trash(&[a]).unwrap();
     assert_eq!(p.search("þjófur").len(), 1);
 }
 

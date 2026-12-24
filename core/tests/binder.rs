@@ -55,7 +55,7 @@ impl Desk {
     }
 
     fn mv(&mut self, name: &str, place: Place) -> ritfang_core::Result<()> {
-        self.project.move_node(self.ids[name], place)
+        self.project.move_nodes(&[self.ids[name]], place)
     }
 }
 
@@ -90,15 +90,15 @@ fn nothing_can_go_inside_itself() {
 fn trash_remembers_where_things_were() {
     let mut desk = Desk::new();
     let (a, b, c, d) = (desk.id("a"), desk.id("b"), desk.id("c"), desk.id("d"));
-    desk.project.trash(b).unwrap();
+    desk.project.trash(&[b]).unwrap();
     desk.looks_like("a(c(d)) e | b");
     assert_eq!(desk.project.read_document(b).unwrap(), "<p>b</p>");
     desk.project.put_back(b).unwrap();
     desk.looks_like("a(b c(d)) e");
 
     // Its old home is in the trash too: it goes to the end.
-    desk.project.trash(d).unwrap();
-    desk.project.trash(a).unwrap();
+    desk.project.trash(&[d]).unwrap();
+    desk.project.trash(&[a]).unwrap();
     desk.looks_like("e | a(b c) d");
     desk.project.put_back(d).unwrap();
     desk.looks_like("e d | a(b c)");
@@ -123,8 +123,8 @@ fn only_the_trash_can_be_deleted() {
     let files =
         |desk: &Desk| std::fs::read_dir(desk.project.folder().join("docs")).unwrap().count();
     assert_eq!(files(&desk), 5);
-    desk.project.trash(b).unwrap();
-    desk.project.trash(c).unwrap();
+    desk.project.trash(&[b]).unwrap();
+    desk.project.trash(&[c]).unwrap();
     desk.project.delete_forever(c).unwrap();
     desk.looks_like("a e | b");
     assert_eq!(files(&desk), 3);
@@ -137,7 +137,7 @@ fn only_the_trash_can_be_deleted() {
 #[test]
 fn trash_stays_trash_after_reopening() {
     let mut desk = Desk::new();
-    desk.project.trash(desk.id("c")).unwrap();
+    desk.project.trash(&[desk.id("c")]).unwrap();
     let folder = desk.project.folder().to_owned();
     let Desk { project, ids, _dir } = desk;
     drop(project);
@@ -155,11 +155,115 @@ fn the_deepest_allowed_binder_can_be_opened_again() {
     }
     assert!(matches!(p.add_document("51", Place::Inside(last)), Err(Error::TooDeep)));
     let top = p.manifest().binder[0].id;
-    p.trash(top).unwrap(); // the trash wraps it in one more layer
+    p.trash(&[top]).unwrap(); // the trash wraps it in one more layer
     let folder = p.folder().to_owned();
     drop(p);
     let mut p = Project::open(&folder).unwrap();
     p.put_back(top).unwrap();
     drop(p);
     assert!(Project::open(&folder).is_ok());
+}
+
+#[test]
+fn several_move_together_in_the_order_given() {
+    let mut desk = Desk::new();
+    let (a, b, d, e) = (desk.id("a"), desk.id("b"), desk.id("d"), desk.id("e"));
+    desk.project.move_nodes(&[b, e], Place::Inside(d)).unwrap();
+    desk.looks_like("a(c(d(b e)))");
+    desk.project.move_nodes(&[b, e], Place::After(a)).unwrap();
+    desk.looks_like("a(c(d)) b e");
+
+    // The neighbor may be one of those moving.
+    desk.project.move_nodes(&[a, e], Place::After(e)).unwrap();
+    desk.looks_like("b a(c(d)) e");
+    desk.project.move_nodes(&[a, e], Place::Before(a)).unwrap();
+    desk.looks_like("b a(c(d)) e");
+    desk.project.move_nodes(&[b, e], Place::Before(e)).unwrap();
+    desk.looks_like("a(c(d)) b e");
+    desk.project.move_nodes(&[a, b], Place::End).unwrap();
+    desk.looks_like("e a(c(d)) b");
+
+    // What's inside another on the list just comes along.
+    desk.project.move_nodes(&[a, d, b], Place::Before(e)).unwrap();
+    desk.looks_like("a(c(d)) b e");
+
+    // All or nothing.
+    let nobody = uuid();
+    assert!(desk.project.move_nodes(&[b, nobody], Place::End).is_err());
+    assert!(matches!(desk.project.move_nodes(&[e, a], Place::Inside(d)), Err(Error::InsideItself)));
+    desk.looks_like("a(c(d)) b e");
+}
+
+#[test]
+fn several_go_to_the_trash_and_back() {
+    let mut desk = Desk::new();
+    let (b, c, d, e) = (desk.id("b"), desk.id("c"), desk.id("d"), desk.id("e"));
+    desk.project.trash(&[b, c, d, e]).unwrap();
+    desk.looks_like("a | b c(d) e");
+    for id in [b, c, e] {
+        desk.project.put_back(id).unwrap();
+    }
+    desk.looks_like("a(b c(d)) e");
+    // Out of the trash and out of the binder at once.
+    desk.project.trash(&[b]).unwrap();
+    desk.project.move_nodes(&[b, e], Place::Before(c)).unwrap();
+    desk.looks_like("a(b e c(d))");
+}
+
+#[test]
+fn merging_loses_nothing() {
+    let mut desk = Desk::new();
+    let (b, c, d, e) = (desk.id("b"), desk.id("c"), desk.id("d"), desk.id("e"));
+    let p = &mut desk.project;
+    p.write_notes(c, "muna c\n").unwrap();
+    p.write_notes(e, "muna e").unwrap();
+    p.set_synopsis(b, "um b").unwrap();
+    p.set_synopsis(e, "um e").unwrap();
+    p.write_document(d, "<p></p>\n").unwrap();
+
+    assert_eq!(p.merge(&[b, c, d, e]).unwrap(), b);
+    assert_eq!(p.read_document(b).unwrap(), "<p>b</p>\n<p>c</p>\n<p>e</p>\n");
+    assert_eq!(p.read_notes(b).unwrap(), "muna c\n\nmuna e");
+    assert_eq!(p.manifest().binder[0].children[0].synopsis, "um b\num e");
+    // The others are whole, in the trash.
+    assert_eq!(p.read_document(e).unwrap(), "<p>e</p>");
+    assert_eq!(p.read_notes(c).unwrap(), "muna c\n");
+    let snapshot = &p.snapshots(b).unwrap()[0];
+    assert_eq!(snapshot.label, "Before merging");
+    assert_eq!(p.read_snapshot(b, &snapshot.key).unwrap(), "<p>b</p>");
+    desk.looks_like("a(b) | c d e");
+
+    // Into the thing it's inside of, keeping what was inside it in place.
+    let mut desk = Desk::new();
+    let ids = [desk.id("a"), desk.id("c")];
+    desk.project.merge(&ids).unwrap();
+    desk.looks_like("a(b d) e | c");
+}
+
+#[test]
+fn a_merge_that_cannot_happen_changes_nothing() {
+    let mut desk = Desk::new();
+    let (a, b, e) = (desk.id("a"), desk.id("b"), desk.id("e"));
+    assert!(desk.project.merge(&[a]).is_err());
+    assert!(desk.project.merge(&[a, uuid()]).is_err());
+    std::fs::remove_file(desk.project.folder().join(format!("docs/{e}.html"))).unwrap();
+    assert!(desk.project.merge(&[a, b, e]).is_err());
+    desk.looks_like("a(b c(d)) e");
+    assert_eq!(desk.project.read_document(a).unwrap(), "<p>a</p>");
+    assert!(desk.project.snapshots(a).unwrap().is_empty());
+}
+
+#[test]
+fn the_project_can_be_renamed_and_its_folder_stays() {
+    let mut desk = Desk::new();
+    let folder = desk.project.folder().to_owned();
+    desk.project.rename_project("  Dósin ").unwrap();
+    assert!(desk.project.rename_project(" ").is_err());
+    assert_eq!(desk.project.manifest().title, "Dósin");
+    assert_eq!(desk.project.folder(), folder);
+}
+
+/// An id that belongs to nothing.
+fn uuid() -> NodeId {
+    "00000000-0000-4000-8000-000000000000".parse().unwrap()
 }

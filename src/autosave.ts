@@ -1,18 +1,20 @@
 export type SaveState = "saved" | "unsaved" | "saving" | { error: string };
 
-interface Job {
-  id: string;
-  html: () => string;
-}
+/** For each document that needs saving, how to get its text. */
+type Jobs = Map<string, () => string>;
 
 /**
  * Saves about a second after you start typing, and keeps saving every second
  * while you go on. It does not wait for a pause: someone in full flow might
  * not pause for ten minutes.
+ *
+ * Several documents can be waiting at once, because one edit on the long page
+ * can touch many scenes.
  */
 export class Autosaver {
-  private waiting: Job | null = null;
-  private running: Promise<void> | null = null;
+  private waiting: Jobs = new Map();
+  private writing: Jobs = new Map();
+  private running: Promise<boolean> | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
@@ -24,37 +26,62 @@ export class Autosaver {
 
   /** The text changed. `html` is only worked out when it is time to save. */
   changed(id: string, html: () => string) {
-    this.waiting = { id, html };
+    this.waiting.set(id, html);
     if (!this.running) this.onState("unsaved");
     this.schedule(this.delay);
   }
 
-  /** Save now. Resolves to false if the text could not be saved. */
+  /** Is there anything that isn't safely on the disk yet? */
+  get busy(): boolean {
+    return this.running !== null || this.waiting.size > 0;
+  }
+
+  /** The newest text of a document, if the disk doesn't have it yet. */
+  pending(id: string): string | undefined {
+    return (this.waiting.get(id) ?? this.writing.get(id))?.();
+  }
+
+  /** This document is gone for good, so stop trying to save it. */
+  forget(id: string) {
+    this.waiting.delete(id);
+  }
+
+  /** Save now. Resolves to false if something could not be saved. */
   async flush(): Promise<boolean> {
     clearTimeout(this.timer);
     this.timer = undefined;
     while (this.running) await this.running;
+    if (!this.waiting.size) return true;
 
-    const job = this.waiting;
-    if (!job) return true;
-    this.waiting = null;
+    this.writing = this.waiting;
+    this.waiting = new Map();
     this.onState("saving");
-
-    let ok = true;
-    this.running = this.write(job.id, job.html()).then(
-      () => this.onState(this.waiting ? "unsaved" : "saved"),
-      (error) => {
-        ok = false;
-        // Keep the text and try again, unless newer text is already waiting.
-        this.waiting ??= job;
-        this.onState({ error: String(error) });
-        this.schedule(this.retryDelay);
-      },
-    );
-    await this.running;
+    this.running = this.writeAll(this.writing);
+    const ok = await this.running;
     this.running = null;
+    this.writing = new Map();
     // Text typed while we were saving has its own timer; don't leave without it.
-    return ok && this.waiting ? this.flush() : ok;
+    return ok && this.waiting.size ? this.flush() : ok;
+  }
+
+  private async writeAll(jobs: Jobs): Promise<boolean> {
+    let trouble: string | null = null;
+    for (const [id, html] of jobs) {
+      try {
+        await this.write(id, html());
+      } catch (error) {
+        trouble = String(error);
+        // Keep the text and try again, unless newer text is already waiting.
+        if (!this.waiting.has(id)) this.waiting.set(id, html);
+      }
+    }
+    if (trouble !== null) {
+      this.onState({ error: trouble });
+      this.schedule(this.retryDelay);
+      return false;
+    }
+    this.onState(this.waiting.size ? "unsaved" : "saved");
+    return true;
   }
 
   private schedule(ms: number) {
