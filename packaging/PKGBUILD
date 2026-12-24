@@ -8,8 +8,13 @@
 #
 # To remove it: sudo pacman -Rs ritfang. That never touches your projects.
 
+_repo="$(realpath "$startdir/..")"
+
 pkgname=ritfang
-pkgver=0.1.0
+# 0.1.0.r5.gabc1234 = five commits in, at commit abc1234, so pacman can tell the
+# versions apart. Arch usually does this in a pkgver() function, but that edits
+# this very file, and then the next `git pull` would refuse to run.
+pkgver="0.1.0.r$(git -C "$_repo" rev-list --count HEAD).g$(git -C "$_repo" rev-parse --short HEAD)"
 pkgrel=1
 pkgdesc="A writing app for long projects made of small pieces"
 arch=('x86_64')
@@ -18,15 +23,6 @@ license=('LicenseRef-private')
 depends=('webkit2gtk-4.1' 'gtk3' 'glib2' 'gcc-libs' 'glibc' 'hicolor-icon-theme')
 makedepends=('cargo' 'nodejs' 'npm' 'git')
 options=('!debug' '!lto')
-
-_repo="$(realpath "$startdir/..")"
-
-# 0.1.0.r5.gabc1234 = five commits in, at commit abc1234. It goes up with every
-# `git pull`, so pacman can tell the versions apart.
-pkgver() {
-  cd "$_repo"
-  printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
-}
 
 build() {
   cd "$_repo"
