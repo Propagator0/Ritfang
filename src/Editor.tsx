@@ -1,20 +1,27 @@
 import type { Editor as TipTap } from "@tiptap/react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Icon, type IconName } from "./Icon";
 import { countWords, extensions, parseOptions, toHtml } from "./html";
 
 interface Props {
+  id: string;
   html: string;
-  autofocus: boolean;
+  /** Put the cursor in the text when it opens. */
+  focus: boolean;
   title: ReactNode;
+  onReady: (editor: TipTap | null) => void;
   onChange: (html: () => string) => void;
   onWords: (count: number) => void;
 }
 
 const words = (editor: TipTap) => countWords(editor.getText({ blockSeparator: "\n" }));
 
-export function Editor({ html, autofocus, title, onChange, onWords }: Props) {
+/** Where you were in each document, until you close Ritfang. */
+const whereYouWere = new Map<string, { cursor: number; scroll: number }>();
+
+export function Editor({ id, html, focus, title, onReady, onChange, onWords }: Props) {
+  const scroller = useRef<HTMLDivElement>(null);
   const editor = useEditor({
     extensions,
     content: html,
@@ -31,18 +38,27 @@ export function Editor({ html, autofocus, title, onChange, onWords }: Props) {
   });
 
   // TipTap has an `autofocus` option, but it takes the cursor a few frames late
-  // and can snatch it from someone who has already clicked on the title.
-  useEffect(() => {
-    if (!autofocus) return;
-    editor.chain().setTextSelection(editor.state.doc.content.size).scrollIntoView().run();
-    editor.view.focus();
-    // Only when the document opens, never again while you write.
+  // and can snatch it from someone who has already clicked somewhere else.
+  useLayoutEffect(() => {
+    onReady(editor);
+    const { doc } = editor.state;
+    const before = whereYouWere.get(id);
+    const cursor = Math.min(before?.cursor ?? doc.content.size, doc.content.size);
+    editor.commands.setTextSelection(cursor);
+    if (focus) editor.view.focus();
+    const page = scroller.current!;
+    page.scrollTop = before?.scroll ?? page.scrollHeight;
+    return () => {
+      onReady(null);
+      whereYouWere.set(id, { cursor: editor.state.selection.head, scroll: page.scrollTop });
+    };
+    // Only when the document opens and closes, never while you write.
   }, []);
 
   return (
     <>
       <Toolbar editor={editor} />
-      <div className="scroll">
+      <div className="scroll" ref={scroller}>
         {title}
         <EditorContent editor={editor} />
       </div>

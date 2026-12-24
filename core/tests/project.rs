@@ -1,4 +1,4 @@
-use ritfang_core::{Error, Project};
+use ritfang_core::{Error, Place, Project};
 use std::fs;
 
 #[test]
@@ -7,7 +7,7 @@ fn writing_survives_closing_and_opening() {
     let mut p = Project::create(dir.path(), "  Kartöfluþjófurinn ").unwrap();
     assert!(p.folder().ends_with("Kartöfluþjófurinn.ritfang"));
     let first = p.manifest().binder[0].id;
-    let second = p.add_document("Kafli 2").unwrap();
+    let second = p.add_document("Kafli 2", Place::End).unwrap();
     p.rename(first, "Kafli 1").unwrap();
     p.write_document(second, "<p>Það var  einu sinni</p>\n").unwrap();
     let before = p.manifest().clone();
@@ -97,7 +97,28 @@ fn newer_projects_are_refused_and_unknown_fields_are_kept() {
     let text = fs::read_to_string(&json).unwrap();
     assert!(text.contains("\"mood\": \"wet\""), "{text}");
 
-    fs::write(&json, text.replace("\"format\": 1", "\"format\": 2")).unwrap();
-    assert!(matches!(Project::open(&folder), Err(Error::TooNew(2))));
+    fs::write(&json, text.replace("\"format\": 2", "\"format\": 3")).unwrap();
+    assert!(matches!(Project::open(&folder), Err(Error::TooNew(3))));
     assert!(matches!(Project::open(dir.path()), Err(Error::NotAProject(_))));
+}
+
+#[test]
+fn a_project_from_the_first_version_still_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "366658bb-036c-41a3-a8d7-c0393e6b97af";
+    fs::create_dir(dir.path().join("docs")).unwrap();
+    fs::write(dir.path().join(format!("docs/{id}.html")), "<p>gamalt</p>").unwrap();
+    fs::write(
+        dir.path().join("project.json"),
+        format!(
+            r#"{{"format": 1, "id": "{id}", "title": "test 01",
+                "binder": [{{"id": "{id}", "title": "A", "kind": "text"}}]}}"#
+        ),
+    )
+    .unwrap();
+    let mut p = Project::open(dir.path()).unwrap();
+    let a = p.manifest().binder[0].id;
+    assert_eq!(p.read_document(a).unwrap(), "<p>gamalt</p>");
+    p.rename(a, "B").unwrap();
+    assert_eq!(p.manifest().format, 2);
 }

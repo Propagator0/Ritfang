@@ -3,7 +3,7 @@
 //! This proves Ritfang survives being killed or crashing. It can't pull the
 //! laptop's battery; for that we rely on the fsync calls in safe_write.rs.
 
-use ritfang_core::Project;
+use ritfang_core::{Place, Project};
 use std::{
     io::{BufRead, BufReader},
     process::{Command, Stdio},
@@ -15,7 +15,8 @@ use std::{
 fn a_killed_ritfang_never_loses_a_finished_save() {
     let rounds: u64 = std::env::var("MURDERS").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
     let dir = tempfile::tempdir().unwrap();
-    let project = Project::create(dir.path(), "Tina").unwrap();
+    let mut project = Project::create(dir.path(), "Tina").unwrap();
+    project.add_document("The wanderer", Place::End).unwrap();
     let folder = project.folder().to_owned();
     drop(project);
 
@@ -44,7 +45,9 @@ fn a_killed_ritfang_never_loses_a_finished_save() {
             .count();
 
         let project = Project::open(&folder).expect("the project must still open");
-        assert_eq!(project.manifest().binder.len(), 1);
+        // The wanderer is in exactly one place: never lost, never doubled.
+        let binder = &project.manifest().binder;
+        assert_eq!(binder.len() + binder[0].children.len(), 2, "round {round}: {binder:?}");
         let text = project.read_document(project.manifest().binder[0].id).unwrap();
         if text.is_empty() {
             assert_eq!(promised, 0, "round {round}: the text vanished");

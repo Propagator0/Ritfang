@@ -2,6 +2,9 @@
 const paths = {
   plus: "M8 3v10M3 8h10",
   page: "M4 2h5l3 3v9H4zM9 2v3h3",
+  pages: "M3 2h4.5l2.5 2.5V11H3zM12.5 6.5V14H6",
+  chevron: "M6 4l4 4-4 4",
+  trash: "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 9h6l.5-9",
   contrast: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2v12",
   bold: "M5 3h3.5a2.5 2.5 0 0 1 0 5H5zM5 8h4.3a2.5 2.5 0 0 1 0 5H5z",
   italic: "M7 3h5M4 13h5M9.5 3l-3 10",
@@ -10,10 +13,10 @@ const paths = {
   heading: "M4 3v10M12 3v10M4 8h8",
   quote: "M3 3v10M6.5 5h7M6.5 8h7M6.5 11h4",
   bullets: "M3 4h.01M3 8h.01M3 12h.01M6 4h8M6 8h8M6 12h8",
-  numbers: "M2.5 3 3.5 2.500V6M2.2 10.200c.3-1 2-.8 1.8.200L2.2 13H4.200M7 4h7M7 11h7",
+  numbers: "M2.5 3 3.5 2.5V6M2.2 10.2c.3-1 2-.8 1.8.2L2.2 13H4.2M7 4h7M7 11h7",
   rule: "M2 8h3M6.5 8h3M11 8h3",
-  undo: "M6 3 3 6l3 3M3 6h6.500a3.5 3.5 0 0 1 0 7H7",
-  redo: "M10 3l3 3-3 3M13 6H6.500a3.5 3.5 0 0 0 0 7H9",
+  undo: "M6 3 3 6l3 3M3 6h6.5a3.5 3.5 0 0 1 0 7H7",
+  redo: "M10 3l3 3-3 3M13 6H6.5a3.5 3.5 0 0 0 0 7H9",
 };
 
 export type IconName = keyof typeof paths;

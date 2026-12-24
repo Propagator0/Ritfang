@@ -16,7 +16,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 APP = ROOT / "target/release/ritfang"
 SHOTS = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else None
 PORT = 4455
-CTRL, ENTER = "\ue009", "\ue007"
+CTRL, SHIFT, ENTER, ESC, DELETE, F2 = "\ue009", "\ue008", "\ue007", "\ue00c", "\ue017", "\ue032"
+LEFT, UP, RIGHT, DOWN = "\ue012", "\ue013", "\ue014", "\ue015"
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 
 home = pathlib.Path(tempfile.mkdtemp(prefix="ritfang-robot-"))
@@ -85,6 +86,57 @@ class App:
         # this pause can't hide a missing save.
         time.sleep(0.15)
 
+    def row(self, title):
+        """The middle of a row in the binder, and its height."""
+        return until(lambda: self.js(f"""
+            const row = [...document.querySelectorAll(".row-item")]
+              .find((r) => r.querySelector("span")?.innerText === {json.dumps(title)});
+            const box = row?.getBoundingClientRect();
+            return box && [box.left + 60, box.top + box.height / 2, box.height];"""), title)
+
+    def mouse(self, *steps):
+        """Each step is (x, y), "down", "up" or a pause in ms."""
+        actions = []
+        for s in steps:
+            if isinstance(s, tuple):
+                actions.append({"type": "pointerMove", "duration": 40, "x": int(s[0]), "y": int(s[1])})
+            elif isinstance(s, int):
+                actions.append({"type": "pause", "duration": s})
+            else:
+                actions.append({"type": f"pointer{s.capitalize()}", "button": 0})
+        request("POST", f"{self.path}/actions",
+                {"actions": [{"type": "pointer", "id": "m", "actions": actions}]})
+        time.sleep(0.15)
+
+    def pick(self, title):
+        x, y, _ = self.row(title)
+        self.mouse((x, y), "down", "up")
+
+    def drag(self, title, to, where="inside", sideways=0, drop=True, wait=0):
+        """Drag a row above, inside or below another one."""
+        x, y, _ = self.row(title)
+        _, ty, h = self.row(to)
+        ty += {"above": -0.4, "inside": 0, "below": 0.4}[where] * h
+        end = (x + sideways, ty)
+        self.mouse((x, y), "down", (x + 3, y + 8), end, end, wait, *(["up"] if drop else []))
+
+    def menu(self, title, item):
+        # The driver's own right-click scrambles every letter it types afterwards
+        # (real mice don't), so send the page the event a right-click makes.
+        x, y, _ = self.row(title)
+        self.js(f"""document.elementFromPoint({x}, {y}).dispatchEvent(new MouseEvent("contextmenu",
+            {{bubbles: true, cancelable: true, clientX: {x}, clientY: {y}}}))""")
+        at = until(lambda: self.js(f"""
+            const b = [...document.querySelectorAll(".menu button")]
+              .find((b) => b.innerText.startsWith({json.dumps(item)}))?.getBoundingClientRect();
+            return b && [b.left + 20, b.top + b.height / 2];"""), item)
+        self.mouse(tuple(at), "down", "up")
+
+    def rows(self):
+        """What the binder shows, each level indented by a dot."""
+        return self.js("""return [...document.querySelectorAll(".row-item")].map((r) =>
+            ".".repeat(r.getAttribute("aria-level") - 1) + r.querySelector("span").innerText)""")
+
     def text(self, css):
         return self.js(f"return document.querySelector({json.dumps(css)})?.innerText ?? ''")
 
@@ -123,9 +175,33 @@ def binder():
     return json.loads((FOLDER / "project.json").read_text())["binder"]
 
 
+def draw(nodes):
+    """a(b c(d)) means a holds b and c, and c holds d."""
+    return " ".join(
+        n["title"] + (f"({draw(n['children'])})" if n.get("children") else "") for n in nodes)
+
+
+def on_disk(wanted):
+    """The binder and trash in project.json, as text: `a(b) c | x`."""
+    def now():
+        m = json.loads((FOLDER / "project.json").read_text())
+        trash = [t["node"] for t in m.get("trash", [])]
+        return draw(m["binder"]) + (f" | {draw(trash)}" if trash else "")
+    try:
+        until(lambda: now() == wanted, wanted, 3)
+    except AssertionError:
+        expect(now(), wanted)
+
+
+def everything(nodes):
+    for n in nodes:
+        yield n
+        yield from everything(n.get("children", []))
+
+
 def document(title):
-    (node,) = [n for n in binder() if n["title"] == title] or [None]
-    assert node, f"no {title!r} in the binder, only {[n['title'] for n in binder()]}"
+    (node,) = [n for n in everything(binder()) if n["title"] == title] or [None]
+    assert node, f"no {title!r} in the binder, only {draw(binder())}"
     return (FOLDER / f"docs/{node['id']}.html").read_text().split("utf-8\">\n", 1)[1]
 
 
@@ -162,15 +238,17 @@ def story():
     app.keys("n", hold=CTRL)
     until(lambda: app.js("return document.activeElement.value") == "Untitled", "the new title")
     app.keys("Kafli 2" + ENTER + "Annar kafli")
-    app.click(".binder li:first-child button")
+    app.pick("Kafli 1")
     until(lambda: "Tína" in app.text(".page"), "chapter 1")
     expect(document("Kafli 2"), "<p>Annar kafli</p>\n")
+    app.click(".page")
     app.keys("z", hold=CTRL)
     expect("Annar" in app.text(".page"), False)
     app.saved()
     expect("Tína" in document("Kafli 1"), True)
 
     step("kill it right after a save, then reopen")
+    app.keys("\ue010", hold=CTRL)  # Ctrl+End
     app.keys(" Þetta má ekki týnast.")
     app.saved()
     app.kill()
@@ -188,7 +266,7 @@ def story():
     step("close the window with the cursor still in the title")
     app = App()
     app.click(".welcome li button")
-    app.click(".binder li:nth-child(2) button")
+    app.pick("Kafli 2")
     until(lambda: "Annar" in app.text(".page"), "chapter 2")
     app.click(".title")
     app.keys("a", hold=CTRL)
@@ -222,12 +300,118 @@ def story():
     app.click(".welcome li button")
     app.find(".page")
 
+    step("build a binder by hand")
+    app.pick("Lokakafli")
+    app.keys("N", hold=CTRL + SHIFT)
+    until(lambda: app.js("return document.activeElement.value") == "Untitled", "the new title")
+    app.keys("Atriði 1" + ENTER + "Fyrsta atriðið")
+    for name in ["Atriði 2", "Atriði 3"]:
+        app.keys("n", hold=CTRL)
+        until(lambda: app.js("return document.activeElement.value") == "Untitled", "the new title")
+        app.keys(name + ENTER)
+    on_disk("Kafli 1 Lokakafli(Atriði 1 Atriði 2 Atriði 3)")
+    expect(app.rows(), ["Kafli 1", "Lokakafli", ".Atriði 1", ".Atriði 2", ".Atriði 3", "Trash"])
+
+    step("drag things around")
+    app.drag("Atriði 3", "Atriði 1", "above", drop=False)
+    app.shot("4-dragging")
+    app.mouse("up")
+    on_disk("Kafli 1 Lokakafli(Atriði 3 Atriði 1 Atriði 2)")
+    app.drag("Atriði 2", "Atriði 1", "inside")
+    on_disk("Kafli 1 Lokakafli(Atriði 3 Atriði 1(Atriði 2))")
+    app.drag("Atriði 2", "Atriði 2", "below", sideways=-16)
+    on_disk("Kafli 1 Lokakafli(Atriði 3 Atriði 1 Atriði 2)")
+    app.drag("Lokakafli", "Atriði 1", "inside")  # into its own child: refused
+    on_disk("Kafli 1 Lokakafli(Atriði 3 Atriði 1 Atriði 2)")
+    app.drag("Lokakafli", "Kafli 1", "above", drop=False)
+    app.keys(ESC)
+    app.mouse("up")
+    on_disk("Kafli 1 Lokakafli(Atriði 3 Atriði 1 Atriði 2)")
+    app.drag("Atriði 1", "Kafli 1", "inside")
+    on_disk("Kafli 1(Atriði 1) Lokakafli(Atriði 3 Atriði 2)")
+    app.drag("Kafli 1", "Atriði 2", "below")  # keeps its own level
+    on_disk("Lokakafli(Atriði 3 Atriði 2) Kafli 1(Atriði 1)")
+
+    step("hover over a closed document and it opens")
+    app.pick("Lokakafli")
+    app.keys(LEFT)
+    expect(app.rows(), ["Lokakafli", "Kafli 1", ".Atriði 1", "Trash"])
+    app.drag("Atriði 1", "Lokakafli", "inside", wait=900, drop=False)
+    app.mouse(100)
+    expect("..Atriði 3" in app.rows() or ".Atriði 3" in app.rows(), True)
+    app.mouse("up")
+    on_disk("Lokakafli(Atriði 3 Atriði 2 Atriði 1) Kafli 1")
+
+    step("move with the keyboard, fast, and undo all of it")
+    app.pick("Atriði 1")
+    app.keys(UP + UP + LEFT, hold=CTRL)
+    on_disk("Lokakafli(Atriði 3 Atriði 2) Atriði 1 Kafli 1")
+    app.keys("zzz", hold=CTRL)
+    on_disk("Lokakafli(Atriði 3 Atriði 2 Atriði 1) Kafli 1")
+
+    step("start typing with the binder selected")
+    app.pick("Atriði 1")
+    app.keys(" og meira")
+    app.saved()
+    expect(document("Atriði 1"), "<p>Fyrsta atriðið og meira</p>\n")
+
+    step("rename in the binder")
+    app.pick("Atriði 2")
+    app.keys(F2)
+    app.keys("Hattur" + ENTER)
+    on_disk("Lokakafli(Atriði 3 Hattur Atriði 1) Kafli 1")
+    until(lambda: app.js("return document.querySelector('.title').value") == "Hattur", "the title")
+    app.keys(F2)
+    app.keys("nei" + ESC)
+    on_disk("Lokakafli(Atriði 3 Hattur Atriði 1) Kafli 1")
+    app.menu("Hattur", "Rename")
+    app.keys("Húfa" + ENTER)
+    on_disk("Lokakafli(Atriði 3 Húfa Atriði 1) Kafli 1")
+
+    step("trash, put back, delete forever")
+    app.keys(DELETE)
+    on_disk("Lokakafli(Atriði 3 Atriði 1) Kafli 1 | Húfa")
+    app.keys(DELETE)  # the neighbor now has the keyboard
+    on_disk("Lokakafli(Atriði 3) Kafli 1 | Atriði 1 Húfa")
+    app.keys("z", hold=CTRL)
+    on_disk("Lokakafli(Atriði 3 Atriði 1) Kafli 1 | Húfa")
+    app.drag("Lokakafli", "Trash", "inside")
+    on_disk("Kafli 1 | Lokakafli(Atriði 3 Atriði 1) Húfa")
+    app.pick("Trash")
+    app.keys(RIGHT)
+    app.pick("Lokakafli")
+    app.shot("5-trash")
+    app.menu("Lokakafli", "Put back")
+    on_disk("Lokakafli(Atriði 3 Atriði 1) Kafli 1 | Húfa")
+    app.pick("Húfa")
+    app.keys(DELETE)
+    app.shot("6-delete")
+    app.keys(ENTER)  # the safe answer has the cursor
+    on_disk("Lokakafli(Atriði 3 Atriði 1) Kafli 1 | Húfa")
+    app.keys(DELETE)
+    app.click("dialog button:not(.primary)")
+    on_disk("Lokakafli(Atriði 3 Atriði 1) Kafli 1")
+    until(lambda: len(list((FOLDER / "docs").iterdir())) == 4, "the file to go too", 2)
+
+    step("reopen: the binder looks the same as when you left")
+    app.pick("Atriði 1")
+    app.menu("Atriði 1", "New document inside")
+    until(lambda: app.js("return document.activeElement.value") == "Untitled", "the new title")
+    app.keys("Djúpt" + ENTER + "Hér er djúpt.")
+    looked = app.rows()
+    app.close_window()
+    app.gone()
+    app = App()
+    app.click(".welcome li button")
+    until(lambda: "djúpt" in app.text(".page"), "the last document")
+    expect(app.rows(), looked)
+
     step("look at both themes")
-    app.click(".binder li:first-child button")
+    app.pick("Kafli 1")
     until(lambda: "Tína" in app.text(".page"), "chapter 1")
-    app.shot("4-first-theme")
+    app.shot("7-first-theme")
     app.click("[title='Light or dark']")
-    app.shot("5-second-theme")
+    app.shot("8-second-theme")
     app.kill()
 
 

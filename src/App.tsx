@@ -9,6 +9,14 @@ export function App() {
   useEffect(() => {
     const saved = localStorage.getItem("theme");
     if (saved) document.documentElement.dataset.theme = saved;
+
+    // The web engine's own right-click menu offers "Reload", which makes no
+    // sense here. Keep it only where it helps: copy and paste in text.
+    const noMenu = (e: MouseEvent) => {
+      if (!(e.target as Element).closest("input, .page")) e.preventDefault();
+    };
+    window.addEventListener("contextmenu", noMenu);
+    return () => window.removeEventListener("contextmenu", noMenu);
   }, []);
 
   if (!project) return <Welcome onOpen={setProject} />;

@@ -6,7 +6,7 @@
 mod recent;
 
 use recent::Recent;
-use ritfang_core::{Manifest, NodeId, Project};
+use ritfang_core::{Manifest, NodeId, Place, Project};
 use serde::Serialize;
 use std::{
     path::{Path, PathBuf},
@@ -28,6 +28,16 @@ impl Open {
         let mut open = self.get();
         let project = open.as_mut().ok_or("No project is open.")?;
         work(project).map_err(|e| e.to_string())
+    }
+
+    fn change(
+        &self,
+        work: impl FnOnce(&mut Project) -> ritfang_core::Result<()>,
+    ) -> Answer<Manifest> {
+        self.with(|p| {
+            work(p)?;
+            Ok(p.manifest().clone())
+        })
     }
 }
 
@@ -74,6 +84,9 @@ fn create_project(
 
 #[tauri::command(async)]
 fn open_project(app: AppHandle, open: State<Open>, folder: &Path) -> Answer<ProjectView> {
+    // The welcome screen is showing, so nothing should be open. If something is
+    // (the page was reloaded, say), let go of it, or we'd be locked out by ourselves.
+    *open.get() = None;
     let project = Project::open(folder).map_err(|e| e.to_string())?;
     Ok(settle_in(&app, &open, project))
 }
@@ -91,16 +104,41 @@ fn close_project(open: State<Open>) {
 }
 
 #[tauri::command(async)]
-fn add_document(open: State<Open>, title: &str) -> Answer<(NodeId, Manifest)> {
-    open.with(|p| Ok((p.add_document(title)?, p.manifest().clone())))
+fn add_document(open: State<Open>, title: &str, place: Place) -> Answer<(NodeId, Manifest)> {
+    open.with(|p| Ok((p.add_document(title, place)?, p.manifest().clone())))
 }
+
+// The rest of the binder's commands all change something and answer with the
+// binder as it is now.
 
 #[tauri::command(async)]
 fn rename_document(open: State<Open>, id: NodeId, title: &str) -> Answer<Manifest> {
-    open.with(|p| {
-        p.rename(id, title)?;
-        Ok(p.manifest().clone())
-    })
+    open.change(|p| p.rename(id, title))
+}
+
+#[tauri::command(async)]
+fn move_document(open: State<Open>, id: NodeId, place: Place) -> Answer<Manifest> {
+    open.change(|p| p.move_node(id, place))
+}
+
+#[tauri::command(async)]
+fn trash_document(open: State<Open>, id: NodeId) -> Answer<Manifest> {
+    open.change(|p| p.trash(id))
+}
+
+#[tauri::command(async)]
+fn put_back(open: State<Open>, id: NodeId) -> Answer<Manifest> {
+    open.change(|p| p.put_back(id))
+}
+
+#[tauri::command(async)]
+fn delete_forever(open: State<Open>, id: NodeId) -> Answer<Manifest> {
+    open.change(|p| p.delete_forever(id))
+}
+
+#[tauri::command(async)]
+fn empty_trash(open: State<Open>) -> Answer<Manifest> {
+    open.change(|p| p.empty_trash())
 }
 
 #[tauri::command(async)]
@@ -125,6 +163,11 @@ fn main() {
             close_project,
             add_document,
             rename_document,
+            move_document,
+            trash_document,
+            put_back,
+            delete_forever,
+            empty_trash,
             read_document,
             write_document,
         ])

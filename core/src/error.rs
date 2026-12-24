@@ -13,6 +13,8 @@ pub enum Error {
     Damaged { path: PathBuf, why: String },
     NoSuchDocument,
     EmptyTitle,
+    InsideItself,
+    TooDeep,
     Io { path: PathBuf, source: io::Error },
 }
 
@@ -41,6 +43,10 @@ impl fmt::Display for Error {
             }
             Error::NoSuchDocument => write!(f, "That document is not in this project."),
             Error::EmptyTitle => write!(f, "The project needs a name."),
+            Error::InsideItself => write!(f, "A document can't be moved inside itself."),
+            Error::TooDeep => {
+                write!(f, "That would be more than {} levels deep.", crate::tree::MAX_DEPTH)
+            }
             Error::Io { path, source } => write!(f, "{}: {source}", path.display()),
         }
     }

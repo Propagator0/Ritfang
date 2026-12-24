@@ -1,6 +1,7 @@
 use crate::{
     Error, Result,
     safe_write::{remove_leftovers, safe_write, sync_folder},
+    tree::{self, Place},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -14,7 +15,9 @@ use uuid::Uuid;
 pub type NodeId = Uuid;
 
 /// Goes up only when an older Ritfang would misread the project.
-const FORMAT: u32 = 1;
+///   1  the seed
+///   2  trash. (Version 1 would have put trashed text back in the binder.)
+const FORMAT: u32 = 2;
 
 /// First lines of every document file. They tell a browser the text is UTF-8,
 /// so ð, þ and æ survive if you open one outside Ritfang.
@@ -50,8 +53,21 @@ pub struct Manifest {
     pub id: Uuid,
     pub title: String,
     pub binder: Vec<Node>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trash: Vec<Trashed>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// Something in the trash, children and all, and where it used to be.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Trashed {
+    /// The node it was inside. None means the top level.
+    #[serde(default)]
+    pub parent: Option<NodeId>,
+    #[serde(default)]
+    pub index: usize,
+    pub node: Node,
 }
 
 /// An open project. The lock is let go when this is dropped, and Linux lets go
@@ -86,11 +102,12 @@ impl Project {
                 id: Uuid::new_v4(),
                 title: title.to_owned(),
                 binder: Vec::new(),
+                trash: Vec::new(),
                 extra: Map::new(),
             },
             folder,
         };
-        project.add_document("Untitled")?;
+        project.add_document("Untitled", Place::End)?;
         Ok(project)
     }
 
@@ -129,23 +146,106 @@ impl Project {
         &self.manifest
     }
 
-    /// Add an empty document at the end of the binder.
-    pub fn add_document(&mut self, title: &str) -> Result<NodeId> {
-        let id = Uuid::new_v4();
+    /// Add an empty document.
+    pub fn add_document(&mut self, title: &str, place: Place) -> Result<NodeId> {
+        let node = Node::new(Uuid::new_v4(), title);
+        let id = node.id;
         // Text first, binder second. The other way round, a crash in between
         // would leave the binder pointing at a file that doesn't exist.
         safe_write(&self.document_path(id), HEADER.as_bytes())?;
-        self.change(|m| m.binder.push(new_node(id, title)))?;
+        self.change(|m| tree::insert(&mut m.binder, node, place))?;
         Ok(id)
     }
 
     pub fn rename(&mut self, id: NodeId, title: &str) -> Result<()> {
-        self.check(id)?;
         self.change(|m| {
-            if let Some(node) = find_mut(&mut m.binder, id) {
-                node.title = title.trim().to_owned();
-            }
+            let node = m.find_mut(id).ok_or(Error::NoSuchDocument)?;
+            node.title = title.trim().to_owned();
+            Ok(())
         })
+    }
+
+    /// Move a node, with everything inside it. Also works on something in the
+    /// trash, which is how dragging things back out works.
+    pub fn move_node(&mut self, id: NodeId, place: Place) -> Result<()> {
+        if place.target() == Some(id) {
+            return Ok(()); // next to itself is where it already is
+        }
+        self.change(|m| {
+            let node = m.take(id).ok_or(Error::NoSuchDocument)?;
+            if place.target().is_some_and(|t| tree::find(&node.children, t).is_some()) {
+                return Err(Error::InsideItself);
+            }
+            tree::insert(&mut m.binder, node, place)
+        })
+    }
+
+    /// Move a node to the trash. Nothing is deleted.
+    pub fn trash(&mut self, id: NodeId) -> Result<()> {
+        self.change(|m| {
+            let Some((parent, index)) = tree::locate(&m.binder, id) else {
+                return if m.contains(id) { Ok(()) } else { Err(Error::NoSuchDocument) };
+            };
+            let node = tree::take(&mut m.binder, id).expect("we just found it");
+            m.trash.insert(0, Trashed { parent, index, node });
+            Ok(())
+        })
+    }
+
+    /// Take something out of the trash and put it back where it was. If that
+    /// place is gone, it goes at the end of the binder.
+    pub fn put_back(&mut self, id: NodeId) -> Result<()> {
+        self.change(|m| {
+            let Some(at) = m.trash.iter().position(|t| t.node.id == id) else {
+                // Something inside a trashed thing: it has no place of its own.
+                let node = m.trash.iter_mut().find_map(|t| tree::take(&mut t.node.children, id));
+                m.binder.push(node.ok_or(Error::NoSuchDocument)?);
+                return Ok(());
+            };
+            let Trashed { parent, index, node } = m.trash.remove(at);
+            let room = parent
+                .filter(|p| tree::depth_of(&m.binder, *p) + tree::height(&node) <= tree::MAX_DEPTH)
+                .and_then(|p| tree::find_mut(&mut m.binder, p));
+            let siblings = match (parent, room) {
+                (Some(_), Some(p)) => &mut p.children,
+                (None, _) => &mut m.binder,
+                (Some(_), None) => {
+                    m.binder.push(node);
+                    return Ok(());
+                }
+            };
+            siblings.insert(index.min(siblings.len()), node);
+            Ok(())
+        })
+    }
+
+    /// Delete one thing in the trash, and everything inside it, for good.
+    pub fn delete_forever(&mut self, id: NodeId) -> Result<()> {
+        self.delete_from_trash(|t| t.node.id == id)
+    }
+
+    pub fn empty_trash(&mut self) -> Result<()> {
+        self.delete_from_trash(|_| true)
+    }
+
+    fn delete_from_trash(&mut self, doomed: impl Fn(&Trashed) -> bool) -> Result<()> {
+        let mut ids = HashSet::new();
+        self.change(|m| {
+            m.trash.retain(|t| {
+                let goes = doomed(t);
+                if goes {
+                    tree::collect_ids(std::slice::from_ref(&t.node), &mut ids);
+                }
+                !goes
+            });
+            if ids.is_empty() { Err(Error::NoSuchDocument) } else { Ok(()) }
+        })?;
+        // The binder forgets first, the files go second. If we die in between,
+        // the text comes back as "Recovered", which beats the opposite mistake.
+        for id in ids {
+            let _ = fs::remove_file(self.document_path(id));
+        }
+        Ok(())
     }
 
     /// The document's text as HTML, without the file header.
@@ -172,16 +272,15 @@ impl Project {
     }
 
     fn check(&self, id: NodeId) -> Result<()> {
-        let mut ids = HashSet::new();
-        collect_ids(&self.manifest.binder, &mut ids);
-        if ids.contains(&id) { Ok(()) } else { Err(Error::NoSuchDocument) }
+        if self.manifest.contains(id) { Ok(()) } else { Err(Error::NoSuchDocument) }
     }
 
     /// Change a copy of the manifest, save it, and only then keep it. If the
-    /// save fails, what's in memory still matches what's on disk.
-    fn change(&mut self, edit: impl FnOnce(&mut Manifest)) -> Result<()> {
+    /// change is refused or the save fails, everything stays as it was.
+    fn change(&mut self, edit: impl FnOnce(&mut Manifest) -> Result<()>) -> Result<()> {
         let mut next = self.manifest.clone();
-        edit(&mut next);
+        edit(&mut next)?;
+        next.format = FORMAT;
         let mut json = serde_json::to_vec_pretty(&next).expect("a manifest is always valid JSON");
         json.push(b'\n');
         safe_write(&self.folder.join("project.json"), &json)?;
@@ -189,12 +288,11 @@ impl Project {
         Ok(())
     }
 
-    /// Document files that the binder doesn't mention get put back in it, so
+    /// Document files that the manifest doesn't mention get put back in it, so
     /// text can never sit on the disk without you knowing.
     fn adopt_strays(&mut self) -> Result<()> {
         let docs = self.folder.join("docs");
-        let mut known = HashSet::new();
-        collect_ids(&self.manifest.binder, &mut known);
+        let known = self.manifest.ids();
 
         let mut strays = Vec::new();
         for entry in fs::read_dir(&docs).map_err(|e| Error::io(&docs, e))?.flatten() {
@@ -215,36 +313,56 @@ impl Project {
             return Ok(());
         }
         strays.sort();
-        self.change(|m| m.binder.extend(strays.into_iter().map(|id| new_node(id, "Recovered"))))
+        self.change(|m| {
+            m.binder.extend(strays.into_iter().map(|id| Node::new(id, "Recovered")));
+            Ok(())
+        })
     }
 }
 
-fn new_node(id: NodeId, title: &str) -> Node {
-    Node {
-        id,
-        title: title.trim().to_owned(),
-        kind: Kind::Text,
-        children: Vec::new(),
-        extra: Map::new(),
+impl Node {
+    fn new(id: NodeId, title: &str) -> Self {
+        Node {
+            id,
+            title: title.trim().to_owned(),
+            kind: Kind::Text,
+            children: Vec::new(),
+            extra: Map::new(),
+        }
     }
 }
 
-fn find_mut(nodes: &mut [Node], id: NodeId) -> Option<&mut Node> {
-    for node in nodes {
-        if node.id == id {
+/// Looking things up in the binder and the trash together.
+impl Manifest {
+    fn ids(&self) -> HashSet<NodeId> {
+        let mut ids = HashSet::new();
+        tree::collect_ids(&self.binder, &mut ids);
+        for t in &self.trash {
+            tree::collect_ids(std::slice::from_ref(&t.node), &mut ids);
+        }
+        ids
+    }
+
+    fn contains(&self, id: NodeId) -> bool {
+        self.ids().contains(&id)
+    }
+
+    fn find_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        tree::find_mut(&mut self.binder, id).or_else(|| {
+            self.trash
+                .iter_mut()
+                .find_map(|t| tree::find_mut(std::slice::from_mut(&mut t.node), id))
+        })
+    }
+
+    fn take(&mut self, id: NodeId) -> Option<Node> {
+        if let Some(node) = tree::take(&mut self.binder, id) {
             return Some(node);
         }
-        if let Some(found) = find_mut(&mut node.children, id) {
-            return Some(found);
+        if let Some(at) = self.trash.iter().position(|t| t.node.id == id) {
+            return Some(self.trash.remove(at).node);
         }
-    }
-    None
-}
-
-fn collect_ids(nodes: &[Node], into: &mut HashSet<NodeId>) {
-    for node in nodes {
-        into.insert(node.id);
-        collect_ids(&node.children, into);
+        self.trash.iter_mut().find_map(|t| tree::take(&mut t.node.children, id))
     }
 }
 
