@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Ritfang
+Comment=Write long things in small pieces
+Exec=ritfang
+Icon=ritfang
+Categories=Office;WordProcessor;
+StartupWMClass=ritfang

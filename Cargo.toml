@@ -1,0 +1,15 @@
+# Two Rust packages live here:
+#   core/       the part that owns your writing (files, saving). Knows nothing about windows.
+#   src-tauri/  the window, which asks core to do things.
+[workspace]
+members = ["core", "src-tauri"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+
+[profile.release]
+strip = true
+lto = "thin"

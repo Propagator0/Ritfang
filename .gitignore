@@ -1,0 +1,12 @@
+node_modules/
+dist/
+target/
+src-tauri/gen/
+
+# made by makepkg
+packaging/src/
+packaging/pkg/
+packaging/*.pkg.tar*
+
+# your writing never belongs in this repo
+*.ritfang/

@@ -1,0 +1,45 @@
+# Builds Ritfang from the code in this repo and installs it as a normal Arch
+# package. From this folder:
+#
+#   makepkg -si
+#
+#   -s  first install whatever is needed to build it (it asks before doing so)
+#   -i  install the finished package
+#
+# To remove it: sudo pacman -Rs ritfang. That never touches your projects.
+
+pkgname=ritfang
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="A writing app for long projects made of small pieces"
+arch=('x86_64')
+url="https://github.com/Propagator0/Ritfang"
+license=('LicenseRef-private')
+depends=('webkit2gtk-4.1' 'gtk3' 'glib2' 'gcc-libs' 'glibc' 'hicolor-icon-theme')
+makedepends=('cargo' 'nodejs' 'npm' 'git')
+options=('!debug' '!lto')
+
+_repo="$(realpath "$startdir/..")"
+
+# 0.1.0.r5.gabc1234 = five commits in, at commit abc1234. It goes up with every
+# `git pull`, so pacman can tell the versions apart.
+pkgver() {
+  cd "$_repo"
+  printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cd "$_repo"
+  # ci = install exactly the versions written in package-lock.json
+  npm ci
+  # Compiled pieces stay in target/, so the next build is much quicker.
+  CARGO_TARGET_DIR="$_repo/target" npm run tauri build -- --no-bundle -- --locked
+}
+
+package() {
+  cd "$_repo"
+  install -Dm755 target/release/ritfang "$pkgdir/usr/bin/ritfang"
+  install -Dm644 packaging/ritfang.desktop "$pkgdir/usr/share/applications/ritfang.desktop"
+  install -Dm644 src-tauri/icons/icon.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/ritfang.svg"
+}

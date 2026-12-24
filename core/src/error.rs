@@ -1,0 +1,49 @@
+use std::{fmt, io, path::PathBuf};
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Everything that can go wrong. The messages are shown to the writer as they
+/// are, so they are written for a person.
+#[derive(Debug)]
+pub enum Error {
+    AlreadyExists(PathBuf),
+    NotAProject(PathBuf),
+    InUse,
+    TooNew(u32),
+    Damaged { path: PathBuf, why: String },
+    NoSuchDocument,
+    EmptyTitle,
+    Io { path: PathBuf, source: io::Error },
+}
+
+impl Error {
+    pub(crate) fn io(path: impl Into<PathBuf>, source: io::Error) -> Self {
+        Error::Io { path: path.into(), source }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::AlreadyExists(p) => write!(f, "There is already something at {}.", p.display()),
+            Error::NotAProject(p) => write!(
+                f,
+                "{} is not a Ritfang project: it has no project.json inside.",
+                p.display()
+            ),
+            Error::InUse => write!(f, "This project is already open in another Ritfang window."),
+            Error::TooNew(v) => write!(
+                f,
+                "This project was saved by a newer Ritfang (format {v}). Update Ritfang to open it."
+            ),
+            Error::Damaged { path, why } => {
+                write!(f, "{} could not be understood: {why}", path.display())
+            }
+            Error::NoSuchDocument => write!(f, "That document is not in this project."),
+            Error::EmptyTitle => write!(f, "The project needs a name."),
+            Error::Io { path, source } => write!(f, "{}: {source}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

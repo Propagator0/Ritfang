@@ -1,0 +1,34 @@
+// Every icon is one SVG path drawn with a pen 1.5 wide on a 16 x 16 grid.
+const paths = {
+  plus: "M8 3v10M3 8h10",
+  page: "M4 2h5l3 3v9H4zM9 2v3h3",
+  contrast: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2v12",
+  bold: "M5 3h3.5a2.5 2.5 0 0 1 0 5H5zM5 8h4.3a2.5 2.5 0 0 1 0 5H5z",
+  italic: "M7 3h5M4 13h5M9.5 3l-3 10",
+  underline: "M4.5 2.5V7a3.5 3.5 0 0 0 7 0V2.5M4 13.5h8",
+  strike: "M11 5c0-3-6-3-6-.2C5 8 11.2 7.5 11.2 10.8 11.2 14 4.8 14 4.8 11M2.5 8h11",
+  heading: "M4 3v10M12 3v10M4 8h8",
+  quote: "M3 3v10M6.5 5h7M6.5 8h7M6.5 11h4",
+  bullets: "M3 4h.01M3 8h.01M3 12h.01M6 4h8M6 8h8M6 12h8",
+  numbers: "M2.5 3 3.5 2.500V6M2.2 10.200c.3-1 2-.8 1.8.200L2.2 13H4.200M7 4h7M7 11h7",
+  rule: "M2 8h3M6.5 8h3M11 8h3",
+  undo: "M6 3 3 6l3 3M3 6h6.500a3.5 3.5 0 0 1 0 7H7",
+  redo: "M10 3l3 3-3 3M13 6H6.500a3.5 3.5 0 0 0 0 7H9",
+};
+
+export type IconName = keyof typeof paths;
+
+export function Icon({ name }: { name: IconName }) {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <path
+        d={paths[name]}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
