@@ -15,11 +15,15 @@ export interface Row {
   hasChildren: boolean;
   open: boolean;
   inTrash: boolean;
+  /** The last one among its siblings, so its tree line ends here. */
+  last: boolean;
+  /** For each column further left: does an ancestor's tree line pass through? */
+  trail: boolean[];
 }
 
 /** The tree flattened into the lines you see. Closed nodes hide what's inside. */
 export function binderRows(manifest: Manifest, open: ReadonlySet<string>): Row[] {
-  return flatten(manifest.binder, open, 0, null, false);
+  return flatten(manifest.binder, open, 0, null, false, []);
 }
 
 /** The trash's own line, and what's in it if it is open. */
@@ -34,8 +38,10 @@ export function trashRows(manifest: Manifest, open: ReadonlySet<string>): Row[] 
     hasChildren: nodes.length > 0,
     open: isOpen,
     inTrash: true,
+    last: true,
+    trail: [],
   };
-  return isOpen ? [top, ...flatten(nodes, open, 1, TRASH, true)] : [top];
+  return isOpen ? [top, ...flatten(nodes, open, 1, TRASH, true, [])] : [top];
 }
 
 function flatten(
@@ -44,13 +50,27 @@ function flatten(
   depth: number,
   parent: string | null,
   inTrash: boolean,
+  trail: boolean[],
 ): Row[] {
-  return nodes.flatMap((n) => {
+  return nodes.flatMap((n, i) => {
     const children = n.children ?? [];
     const hasChildren = children.length > 0;
     const isOpen = hasChildren && open.has(n.id);
-    const row = { id: n.id, title: n.title, depth, parent, hasChildren, open: isOpen, inTrash };
-    return isOpen ? [row, ...flatten(children, open, depth + 1, n.id, inTrash)] : [row];
+    const last = i === nodes.length - 1;
+    const row = {
+      id: n.id,
+      title: n.title,
+      depth,
+      parent,
+      hasChildren,
+      open: isOpen,
+      inTrash,
+      last,
+      trail,
+    };
+    if (!isOpen) return [row];
+    const below = depth ? [...trail, !last] : trail; // the top level has no lines
+    return [row, ...flatten(children, open, depth + 1, n.id, inTrash, below)];
   });
 }
 

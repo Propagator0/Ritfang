@@ -15,6 +15,9 @@ pub enum Error {
     EmptyTitle,
     InsideItself,
     TooDeep,
+    NoSuchSnapshot,
+    BackupInsideProject,
+    NotABackup { path: PathBuf, why: String },
     Io { path: PathBuf, source: io::Error },
 }
 
@@ -46,6 +49,13 @@ impl fmt::Display for Error {
             Error::InsideItself => write!(f, "A document can't be moved inside itself."),
             Error::TooDeep => {
                 write!(f, "That would be more than {} levels deep.", crate::tree::MAX_DEPTH)
+            }
+            Error::NoSuchSnapshot => write!(f, "That snapshot no longer exists."),
+            Error::BackupInsideProject => {
+                write!(f, "Backups can't be kept inside the project they are protecting.")
+            }
+            Error::NotABackup { path, why } => {
+                write!(f, "{} is not a Ritfang backup: {why}", path.display())
             }
             Error::Io { path, source } => write!(f, "{}: {source}", path.display()),
         }

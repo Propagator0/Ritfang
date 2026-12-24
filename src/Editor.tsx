@@ -1,7 +1,8 @@
 import type { Editor as TipTap } from "@tiptap/react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
-import { type ReactNode, useLayoutEffect, useRef } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import { Icon, type IconName } from "./Icon";
+import { goToNext, markAll } from "./marks";
 import { countWords, extensions, parseOptions, toHtml } from "./html";
 
 interface Props {
@@ -9,6 +10,13 @@ interface Props {
   html: string;
   /** Put the cursor in the text when it opens. */
   focus: boolean;
+  /** Search words to light up. */
+  query: string;
+  /** Open at the first of them, and not where you left off. */
+  jump: boolean;
+  /** What stands at the two ends of the toolbar. */
+  before: ReactNode;
+  after: ReactNode;
   title: ReactNode;
   onReady: (editor: TipTap | null) => void;
   onChange: (html: () => string) => void;
@@ -20,7 +28,8 @@ const words = (editor: TipTap) => countWords(editor.getText({ blockSeparator: "\
 /** Where you were in each document, until you close Ritfang. */
 const whereYouWere = new Map<string, { cursor: number; scroll: number }>();
 
-export function Editor({ id, html, focus, title, onReady, onChange, onWords }: Props) {
+export function Editor(props: Props) {
+  const { id, html, focus, query, title, onReady, onChange, onWords } = props;
   const scroller = useRef<HTMLDivElement>(null);
   const editor = useEditor({
     extensions,
@@ -48,6 +57,7 @@ export function Editor({ id, html, focus, title, onReady, onChange, onWords }: P
     if (focus) editor.view.focus();
     const page = scroller.current!;
     page.scrollTop = before?.scroll ?? page.scrollHeight;
+    if (props.jump) goToNext(editor, query, true);
     return () => {
       onReady(null);
       whereYouWere.set(id, { cursor: editor.state.selection.head, scroll: page.scrollTop });
@@ -55,9 +65,15 @@ export function Editor({ id, html, focus, title, onReady, onChange, onWords }: P
     // Only when the document opens and closes, never while you write.
   }, []);
 
+  useEffect(() => markAll(editor, query), [editor, query]);
+
   return (
     <>
-      <Toolbar editor={editor} />
+      <div className="toolbar">
+        {props.before}
+        <Tools editor={editor} />
+        {props.after}
+      </div>
       <div className="scroll" ref={scroller}>
         {title}
         <EditorContent editor={editor} />
@@ -68,7 +84,7 @@ export function Editor({ id, html, focus, title, onReady, onChange, onWords }: P
 
 type Tool = [icon: IconName, name: string, active: boolean, run: () => void];
 
-function Toolbar({ editor }: { editor: TipTap }) {
+function Tools({ editor }: { editor: TipTap }) {
   const is = useEditorState({
     editor,
     selector: ({ editor }) => ({
@@ -103,7 +119,7 @@ function Toolbar({ editor }: { editor: TipTap }) {
   ];
 
   return (
-    <div className="toolbar" role="toolbar" aria-label="Formatting">
+    <div className="tools" role="toolbar" aria-label="Formatting">
       {groups.map((tools, i) => (
         <div key={i}>
           {tools.map(([icon, name, active, run]) => (

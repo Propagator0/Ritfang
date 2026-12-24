@@ -7,9 +7,11 @@
   --ink: light-dark(#1c2530, #d6dee6);
   --faded: light-dark(#586573, #8b9aab);
   --line: light-dark(#cbd2d8, #223041);
+  --branch: light-dark(#a9b4be, #3a4b60);
   --touch: light-dark(#d3dae0, #1a2738);
   --amber: light-dark(#a04e0c, #e39a3b);
   --on-amber: light-dark(#ffffff, #14100a);
+  --added: light-dark(#4f8a3c, #8db36a);
   --alarm: light-dark(#a3231c, #ff9a8c);
 
   --indent: 16px; /* one level in the binder; also in Binder.tsx */
@@ -161,6 +163,9 @@ button.icon[aria-pressed="true"] {
   border-radius: 0;
   text-align: left;
 }
+.welcome section > .link + .link {
+  margin-left: 18px;
+}
 .welcome li .path {
   color: var(--faded);
   font-size: 13px;
@@ -169,13 +174,18 @@ button.icon[aria-pressed="true"] {
 /* Workspace */
 .workspace {
   display: grid;
-  grid-template-columns: min(var(--binder, 260px), 50vw) minmax(0, 1fr);
+  /* Binder, page, inspector. A hidden panel leaves an empty column of no width. */
+  grid-template-columns: auto minmax(0, 1fr) auto;
   height: 100%;
 }
 .binder {
   position: relative;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-column: 1;
+  /* Without the 0, a long title would push the binder out over the page. */
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  width: min(var(--binder, 260px), 45vw);
   min-height: 0;
 }
 .binder header,
@@ -187,10 +197,17 @@ button.icon[aria-pressed="true"] {
   height: 44px;
   padding: 0 8px 0 16px;
 }
+.binder[hidden] {
+  display: none;
+}
 .binder footer {
   height: 32px;
 }
+.binder header {
+  gap: 2px;
+}
 .binder h1 {
+  flex: 1;
   overflow: hidden;
   font-size: 14px;
   text-overflow: ellipsis;
@@ -205,6 +222,75 @@ button.icon[aria-pressed="true"] {
 }
 .splitter:hover {
   background: color-mix(in srgb, var(--amber) 45%, transparent);
+}
+
+/* Search */
+.search {
+  position: relative;
+  margin: 4px 12px 8px;
+}
+.search > svg {
+  position: absolute;
+  top: 7px;
+  left: 8px;
+  color: var(--faded);
+}
+.search input {
+  width: 100%;
+  height: 30px;
+  padding: 0 30px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--page);
+}
+.search input:focus {
+  outline: 2px solid var(--amber);
+  outline-offset: -1px;
+}
+.search button {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+}
+.tree.hint {
+  margin: 0;
+  padding: 4px 16px;
+}
+.results {
+  overflow-y: auto;
+  padding: 0 8px;
+}
+.results button {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 8px;
+  width: 100%;
+  margin-bottom: 2px;
+  padding: 6px 8px;
+  border: 0;
+  text-align: left;
+}
+.results button[aria-current] {
+  background: var(--page);
+}
+.results small {
+  color: var(--faded);
+}
+.results span {
+  width: 100%;
+  color: var(--faded);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+mark,
+.found {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--amber) 32%, transparent);
+  color: inherit;
+}
+.results mark {
+  color: var(--ink);
 }
 
 /* The tree */
@@ -268,6 +354,32 @@ button.icon[aria-pressed="true"] {
 }
 .row-item > small {
   color: var(--faded);
+}
+/* Tree lines. Each column runs down from the arrow of the level above. */
+.guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(12px + var(--column) * var(--indent));
+  border-left: 1px solid var(--branch);
+  pointer-events: none;
+}
+.guide[data-end] {
+  bottom: 50%;
+}
+.guide[data-branch]::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 20px;
+  border-top: 1px solid var(--branch);
+}
+.guide[data-branch="short"]::after {
+  width: 7px;
+}
+.guide[data-end]::after {
+  top: auto;
+  bottom: 0;
 }
 .twist {
   position: absolute;
@@ -370,6 +482,7 @@ button.icon[aria-pressed="true"] {
 }
 
 .workspace > main {
+  grid-column: 2;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -386,20 +499,105 @@ button.icon[aria-pressed="true"] {
 .toolbar {
   display: flex;
   flex: none;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px 20px;
+  gap: 12px;
   min-height: 44px;
-  padding: 0 12px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--line);
 }
-.toolbar > div {
-  display: flex;
-  gap: 2px;
+.toolbar .name {
+  max-width: 11rem;
+  min-width: 3rem;
+  overflow: hidden;
+  padding: 0 12px 0 6px;
+  border-right: 1px solid var(--line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.toolbar > div:last-child {
+.tools {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 0 14px;
+}
+.tools > div {
+  display: flex;
+}
+.tools > div:last-child,
+.push {
   margin-left: auto;
 }
+/* Inspector */
+.inspector {
+  display: flex;
+  flex-direction: column;
+  grid-column: 3;
+  width: min(270px, 40vw);
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+}
+.inspector label {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+.inspector textarea,
+.inspector input {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--page);
+  color: inherit;
+  font: inherit;
+}
+.inspector textarea {
+  flex: none;
+  margin-bottom: 16px;
+  resize: none;
+  user-select: text;
+}
+.inspector textarea:focus,
+.inspector input:focus {
+  outline: 2px solid var(--amber);
+  outline-offset: -1px;
+}
+#synopsis {
+  height: 96px;
+}
+#notes {
+  flex: 1 0 120px;
+}
+.inspector section {
+  display: grid;
+  align-content: start;
+  flex: 1 0 auto;
+}
+.inspector form button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 10px;
+}
+.inspector ul {
+  margin-top: 8px;
+}
+.inspector li button {
+  display: grid;
+  width: 100%;
+  padding: 6px 8px;
+  border-width: 0 0 1px;
+  border-radius: 0;
+  text-align: left;
+}
+.inspector li strong {
+  overflow-wrap: anywhere;
+}
+.inspector li span {
+  color: var(--faded);
+}
+
 .scroll {
   display: flex;
   flex: 1;
@@ -518,6 +716,67 @@ dialog {
   border-radius: 8px;
   background: var(--page);
   color: var(--ink);
+}
+dialog.wide {
+  width: min(44rem, 90vw);
+  max-width: none;
+}
+.choice {
+  display: flex;
+}
+.choice button {
+  border-radius: 0;
+}
+.choice button:first-child {
+  border-radius: 5px 0 0 5px;
+}
+.choice button:last-child {
+  border-left: 0;
+  border-radius: 0 5px 5px 0;
+}
+.choice button[aria-pressed="true"] {
+  background: var(--touch);
+  font-weight: 600;
+}
+.old-text,
+.backups {
+  max-height: 45vh;
+  overflow-y: auto;
+  margin: 12px 0 16px;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.old-text {
+  min-height: 8rem;
+  user-select: text;
+  cursor: text;
+  font: 16px/1.6 var(--text);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+ins {
+  background: color-mix(in srgb, var(--added) 25%, transparent);
+  text-decoration: none;
+}
+del {
+  color: var(--alarm);
+}
+.backups {
+  padding: 4px 14px;
+}
+.backups li {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 6px 0;
+}
+.backups li + li {
+  border-top: 1px solid var(--line);
+}
+.backups small {
+  flex: 1;
+  color: var(--faded);
 }
 dialog::backdrop {
   background: rgb(0 0 0 / 0.5);

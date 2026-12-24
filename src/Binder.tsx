@@ -228,6 +228,10 @@ export function Binder({ manifest, current, open, setOpen, actions }: Props) {
         onDoubleClick={() => (isTrash ? setOpen(TRASH, !row.open) : setRenaming(row.id))}
         onPointerDown={(e) => !isTrash && renaming !== row.id && startDrag(e, row)}
       >
+        {row.trail.map((on, column) => on && <Guide key={column} column={column} />)}
+        {row.depth > 0 && (
+          <Guide column={row.depth - 1} end={row.last} branch={row.hasChildren ? "short" : "long"} />
+        )}
         <button
           className="twist"
           tabIndex={-1}
@@ -283,6 +287,18 @@ export function Binder({ manifest, current, open, setOpen, actions }: Props) {
       )}
       {menu && <Menu x={menu.x} y={menu.y} items={menuFor(menu.id)} onClose={closeMenu} />}
     </div>
+  );
+}
+
+/** One piece of the tree lines: │, ├ or └. */
+function Guide(props: { column: number; end?: boolean; branch?: "short" | "long" }) {
+  return (
+    <i
+      className="guide"
+      data-end={props.end || undefined}
+      data-branch={props.branch}
+      style={{ "--column": props.column } as React.CSSProperties}
+    />
   );
 }
 

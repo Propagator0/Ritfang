@@ -1,6 +1,7 @@
 import { Editor } from "@tiptap/core";
 import { expect, test } from "vitest";
-import { countWords, extensions, parseOptions, toHtml } from "./html";
+import { countWords, extensions, htmlToText, parseOptions, toHtml } from "./html";
+import { findAll, goToNext, markAll } from "./marks";
 
 const load = (content: string) => new Editor({ extensions, content, parseOptions }).state.doc;
 
@@ -21,4 +22,30 @@ test("saving and reopening changes nothing", () => {
 test("counts words the way a writer would", () => {
   expect(countWords("")).toBe(0);
   expect(countWords("  Það var — einu sinni …\nKartafla don't ")).toBe(6);
+});
+
+test("finds words across bold, breaks and capitals, at the right positions", () => {
+  const doc = load("<p>a<br>ÞJÓ<strong>fur</strong> þjófur</p><ul><li><p>Þjófur?</p></li></ul>");
+  const found = findAll(doc, " þjófur ");
+  expect(found.map((f) => doc.textBetween(f.from, f.to))).toEqual(["ÞJÓfur", "þjófur", "Þjófur"]);
+  expect(findAll(doc, "?").length).toBe(1);
+  expect(findAll(doc, "  ")).toEqual([]);
+});
+
+test("search marks never touch the text, and next goes round", () => {
+  Element.prototype.scrollIntoView = () => {}; // the pretend browser has no scrolling
+  const editor = new Editor({ extensions, content: "<p>x og x</p>", parseOptions });
+  const before = toHtml(editor.state.doc);
+  markAll(editor, "x");
+  expect(editor.view.dom.querySelectorAll(".found").length).toBe(2);
+  expect(toHtml(editor.state.doc)).toBe(before);
+  const at = [true, false, false].map((fresh) => {
+    goToNext(editor, "x", fresh);
+    return editor.state.selection.from;
+  });
+  expect(at).toEqual([1, 6, 1]);
+});
+
+test("old versions are compared as plain words", () => {
+  expect(htmlToText("<p>a <b>b</b><br>c</p>\n<p></p>\n<p>d &amp; e</p>\n")).toBe("a b\nc\nd & e");
 });

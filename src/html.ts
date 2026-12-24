@@ -2,9 +2,11 @@ import type { Extensions } from "@tiptap/core";
 import { getHTMLFromFragment } from "@tiptap/core";
 import type { Node as Doc } from "@tiptap/pm/model";
 import StarterKit from "@tiptap/starter-kit";
+import { SearchMarks } from "./marks";
 
 export const extensions: Extensions = [
   StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false } }),
+  SearchMarks,
 ];
 
 /** Without this, two spaces in a row would quietly become one on reopening. */
@@ -16,6 +18,13 @@ export function toHtml(doc: Doc): string {
     /<\/(?:p|h[1-6]|ul|ol|li|blockquote|pre)>|<hr>/g,
     "$&\n",
   );
+}
+
+/** Only the words, one paragraph per line. For comparing two versions. */
+export function htmlToText(html: string): string {
+  const page = new DOMParser().parseFromString(html, "text/html");
+  for (const br of page.querySelectorAll("br")) br.replaceWith("\n");
+  return page.body.textContent.replace(/\n+/g, "\n").trim();
 }
 
 export function countWords(text: string): number {

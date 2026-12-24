@@ -1,4 +1,4 @@
-import { open as pickFolder } from "@tauri-apps/plugin-dialog";
+import { open as pick } from "@tauri-apps/plugin-dialog";
 import { type FormEvent, useEffect, useState } from "react";
 import * as api from "./api";
 
@@ -31,17 +31,25 @@ export function Welcome({ onOpen }: { onOpen: (project: api.Project) => void }) 
   }
 
   async function changeLocation() {
-    const folder = await pickFolder({ directory: true, title: "Where should the project live?" });
+    const folder = await pick({ directory: true, title: "Where should the project live?" });
     if (folder) setLocation(folder);
   }
 
   async function openOther() {
-    const folder = await pickFolder({
+    const folder = await pick({
       directory: true,
       title: "Choose a .ritfang folder",
       defaultPath: location,
     });
     if (folder) void enter(api.openProject(folder));
+  }
+
+  async function openBackup() {
+    const file = await pick({
+      title: "Choose a backup",
+      filters: [{ name: "Ritfang backup", extensions: ["zip"] }],
+    });
+    if (file) void enter(api.restoreBackup(file, location).then(api.openProject));
   }
 
   return (
@@ -88,6 +96,9 @@ export function Welcome({ onOpen }: { onOpen: (project: api.Project) => void }) 
         </ul>
         <button className="link" disabled={busy} onClick={openOther}>
           Open another project
+        </button>
+        <button className="link" disabled={busy} onClick={openBackup}>
+          Open a backup
         </button>
       </section>
     </main>

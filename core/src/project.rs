@@ -1,6 +1,6 @@
 use crate::{
     Error, Result,
-    safe_write::{remove_leftovers, safe_write, sync_folder},
+    safe_write::{ensure_folder, remove_leftovers, safe_write, sync_folder},
     tree::{self, Place},
 };
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ const FORMAT: u32 = 2;
 
 /// First lines of every document file. They tell a browser the text is UTF-8,
 /// so ð, þ and æ survive if you open one outside Ritfang.
-const HEADER: &str = "<!DOCTYPE html>\n<meta charset=\"utf-8\">\n";
+pub(crate) const HEADER: &str = "<!DOCTYPE html>\n<meta charset=\"utf-8\">\n";
 
 /// One thing in the binder. There is no separate "folder" type: any node can
 /// have children and text of its own.
@@ -31,6 +31,10 @@ pub struct Node {
     pub title: String,
     #[serde(default)]
     pub kind: Kind,
+    /// A few lines about what happens here. It lives in the binder because the
+    /// corkboard will show all of them at once.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub synopsis: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Node>,
     /// Fields this version doesn't know about are kept and written back.
@@ -134,6 +138,7 @@ impl Project {
         let mut project = Project { folder: folder.to_owned(), manifest, _lock: lock };
         remove_leftovers(&project.folder);
         remove_leftovers(&project.folder.join("docs"));
+        remove_leftovers(&project.folder.join("notes"));
         project.adopt_strays()?;
         Ok(project)
     }
@@ -161,6 +166,14 @@ impl Project {
         self.change(|m| {
             let node = m.find_mut(id).ok_or(Error::NoSuchDocument)?;
             node.title = title.trim().to_owned();
+            Ok(())
+        })
+    }
+
+    pub fn set_synopsis(&mut self, id: NodeId, text: &str) -> Result<()> {
+        self.change(|m| {
+            let node = m.find_mut(id).ok_or(Error::NoSuchDocument)?;
+            node.synopsis = text.to_owned();
             Ok(())
         })
     }
@@ -244,6 +257,8 @@ impl Project {
         // the text comes back as "Recovered", which beats the opposite mistake.
         for id in ids {
             let _ = fs::remove_file(self.document_path(id));
+            let _ = fs::remove_file(self.notes_path(id));
+            let _ = fs::remove_dir_all(self.snapshots_folder(id));
         }
         Ok(())
     }
@@ -267,11 +282,40 @@ impl Project {
         safe_write(&self.document_path(id), format!("{HEADER}{html}").as_bytes())
     }
 
+    /// Notes about a document, as plain text. Most documents have none, so here
+    /// a missing file is normal.
+    pub fn read_notes(&self, id: NodeId) -> Result<String> {
+        self.check(id)?;
+        let path = self.notes_path(id);
+        match fs::read_to_string(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            other => other.map_err(|e| Error::io(&path, e)),
+        }
+    }
+
+    pub fn write_notes(&self, id: NodeId, text: &str) -> Result<()> {
+        self.check(id)?;
+        let path = self.notes_path(id);
+        if text.is_empty() && !path.exists() {
+            return Ok(());
+        }
+        ensure_folder(&self.folder.join("notes"))?;
+        safe_write(&path, text.as_bytes())
+    }
+
+    fn notes_path(&self, id: NodeId) -> PathBuf {
+        self.folder.join("notes").join(format!("{id}.txt"))
+    }
+
+    pub(crate) fn snapshots_folder(&self, id: NodeId) -> PathBuf {
+        self.folder.join("snapshots").join(id.to_string())
+    }
+
     fn document_path(&self, id: NodeId) -> PathBuf {
         self.folder.join("docs").join(format!("{id}.html"))
     }
 
-    fn check(&self, id: NodeId) -> Result<()> {
+    pub(crate) fn check(&self, id: NodeId) -> Result<()> {
         if self.manifest.contains(id) { Ok(()) } else { Err(Error::NoSuchDocument) }
     }
 
@@ -326,6 +370,7 @@ impl Node {
             id,
             title: title.trim().to_owned(),
             kind: Kind::Text,
+            synopsis: String::new(),
             children: Vec::new(),
             extra: Map::new(),
         }
@@ -367,7 +412,7 @@ impl Manifest {
 }
 
 /// Turn a title into a folder name: `Hvað/hvar?` becomes `Hvað-hvar?.ritfang`.
-fn folder_name(title: &str) -> Option<String> {
+pub(crate) fn folder_name(title: &str) -> Option<String> {
     let clean: String =
         title.chars().map(|c| if c == '/' || c.is_control() { '-' } else { c }).collect();
     // No leading dots: that would make a hidden folder.

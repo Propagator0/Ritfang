@@ -15,15 +15,33 @@ use std::{
 ///   3. rename it over the old one. Linux does a rename all at once or not at all,
 ///   4. fsync the folder too, so the rename itself is stored.
 pub(crate) fn safe_write(path: &Path, contents: &[u8]) -> Result<()> {
+    safe_write_with(path, |file| file.write_all(contents)).map_err(|e| Error::io(path, e))
+}
+
+/// The same, for something too big to hold in memory. `fill` writes the contents.
+pub(crate) fn safe_write_with(
+    path: &Path,
+    fill: impl FnOnce(&mut File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let tmp = temp_path(path);
-    let write = || -> std::io::Result<()> {
-        let mut file = File::create(&tmp)?;
-        file.write_all(contents)?;
-        file.sync_all()?;
-        fs::rename(&tmp, path)?;
-        sync_folder(path.parent().expect("project files always sit in a folder"))
-    };
-    write().map_err(|e| Error::io(path, e))
+    let mut file = File::create(&tmp)?;
+    fill(&mut file)?;
+    file.sync_all()?;
+    fs::rename(&tmp, path)?;
+    sync_folder(path.parent().expect("project files always sit in a folder"))
+}
+
+/// Make a folder if it isn't there, and make sure the disk remembers it.
+pub(crate) fn ensure_folder(folder: &Path) -> Result<()> {
+    if folder.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = folder.parent() {
+        ensure_folder(parent)?;
+        fs::create_dir(folder).map_err(|e| Error::io(folder, e))?;
+        sync_folder(parent).map_err(|e| Error::io(parent, e))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn sync_folder(folder: &Path) -> std::io::Result<()> {

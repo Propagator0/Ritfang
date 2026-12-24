@@ -29,15 +29,31 @@ ordinary folder:
 Tina.ritfang/
   project.json       the binder and the trash: titles, order, nesting
   docs/<id>.html     one file per document
+  notes/<id>.txt     your notes about a document
+  snapshots/<id>/    older versions of a document
 ```
 
 The long names in `docs` are random on purpose. You can rename, move or nest a
 document as much as you like and its file never has to change. `project.json`
 says which title belongs to which file.
 
-Any browser or text editor can open those files. To back up a project, copy its
-folder. If you edit a document in Kate, close the project in Ritfang first, or
+Any browser or text editor can open those files. If you edit a document in Kate, close the project in Ritfang first, or
 Ritfang will save its own version over yours.
+
+## Never losing anything
+
+- **Saving** happens by itself, every second while you type.
+- **Snapshots** are older versions of one document. Take one before you tear a
+  scene apart. You can see what changed since, and go back. Going back first
+  takes a snapshot of what you have now.
+- **Backups** are zip files of the whole project, made when you open or close it
+  and every half hour if anything changed. They are in
+  `~/.local/share/is.ritfang.app/backups` until you choose another folder. That is
+  the same disk as your projects, so an external drive or a synced folder is
+  safer: Backups, at the bottom of the binder, then Change. If that drive isn't
+  plugged in, backups go in the normal place until it is.
+- **To get a backup back**, choose "Open a copy" in Backups, or "Open a backup" on
+  the first screen. It becomes a new project and never replaces the old one.
 
 ## Keys
 
@@ -47,6 +63,10 @@ Anywhere:
 |---|---|
 | Ctrl+N | New document below this one |
 | Ctrl+Shift+N | New document inside this one |
+| Ctrl+F | Search the whole project |
+| F9 | Show or hide the binder |
+| F10 | Show or hide the inspector |
+| Ctrl+Shift+S | Take a snapshot |
 | Ctrl+S | Save now (it also saves by itself, every second while you type) |
 | Ctrl+B, Ctrl+I, Ctrl+U | Bold, italic, underline |
 | Ctrl+Z, Ctrl+Shift+Z | Undo, redo |
@@ -83,6 +103,8 @@ src-tauri/   the window, and the list of things the interface may ask core to do
 src/         what you see (React and TypeScript)
   api.ts        every question the interface can ask
   autosave.ts   when to save
+  Search.tsx    the search box and its results
+  Inspector.tsx synopsis, notes and snapshots
   Workspace.tsx holds everything together: what's open, saving, undo
   Binder.tsx    the tree on the left: clicking, dragging, keys
   tree.ts       the thinking behind it: what would dropping here do?

@@ -3,10 +3,15 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
 import { Autosaver, type SaveState } from "./autosave";
+import { BackupsView } from "./BackupsView";
 import { Binder, type BinderActions } from "./Binder";
 import { Dialog } from "./Dialog";
 import { Editor } from "./Editor";
 import { Icon } from "./Icon";
+import { Inspector } from "./Inspector";
+import { goToNext } from "./marks";
+import { Menu } from "./Menu";
+import { Results, SearchBox } from "./Search";
 import { Splitter } from "./Splitter";
 import {
   binderRows,
@@ -23,8 +28,12 @@ import {
 interface OpenDocument {
   id: string;
   html: string;
-  /** Where the cursor goes when it opens. "stay" leaves it in the binder. */
-  cursor: "text" | "title" | "stay";
+  notes: string;
+  /** Where the cursor goes when it opens. "stay" leaves it in the binder, and
+   * "found" does too, but scrolls to what you searched for. */
+  cursor: "text" | "title" | "stay" | "found";
+  /** Goes up when the text was replaced by an older version. */
+  version: number;
 }
 
 interface Question {
@@ -35,21 +44,45 @@ interface Question {
   onGo: () => void;
 }
 
-export function Workspace({ project, onClose }: { project: api.Project; onClose: () => void }) {
+/** The three things you can type about a document, each saved by itself. */
+type Part = "text" | "synopsis" | "notes";
+
+interface Props {
+  project: api.Project;
+  onClose: () => void;
+  onSwitch: (project: api.Project) => void;
+}
+
+const HALF_AN_HOUR = 30 * 60 * 1000;
+
+export function Workspace({ project, onClose, onSwitch }: Props) {
   const projectId = project.manifest.id;
   const [manifest, setManifest] = useState(project.manifest);
   const [current, setCurrent] = useState<OpenDocument | null>(null);
-  const [saveState, setSaveState] = useState<SaveState>("saved");
+  const [saveStates, setSaveStates] = useState<Record<Part, SaveState>>({
+    text: "saved",
+    synopsis: "saved",
+    notes: "saved",
+  });
   const [words, setWords] = useState(0);
   const [error, setError] = useState("");
   const [question, setQuestion] = useState<Question | null>(null);
   const [open, setOpenSet] = useState(() => loadOpen(projectId));
 
-  const [saver] = useState(() => new Autosaver(api.writeDocument, setSaveState));
+  const [query, setQuery] = useState("");
+  const [showBinder, setShowBinder] = useSwitch("show-binder");
+  const [showInspector, setShowInspector] = useSwitch("show-inspector");
+  const [backups, setBackups] = useState<api.Backups | null>(null);
+  const [showBackups, setShowBackups] = useState(false);
+  const [plusMenu, setPlusMenu] = useState<{ x: number; y: number } | null>(null);
+  const closePlusMenu = useCallback(() => setPlusMenu(null), []);
+  const [snapshotsTaken, setSnapshotsTaken] = useState(0);
+
   const editor = useRef<TipTap | null>(null);
 
   // Values that are always the newest, for work that finishes later.
-  const newest = useRef({ manifest, current, open });
+  const newest = useRef({ manifest, current, open, query });
+  newest.current.query = query;
   newest.current.current = current;
   newest.current.open = open;
 
@@ -86,14 +119,42 @@ export function Workspace({ project, onClose }: { project: api.Project; onClose:
     return done;
   }, []);
 
+  const [savers] = useState(() => {
+    const make = (part: Part, write: (id: string, text: string) => Promise<void>) =>
+      new Autosaver(write, (state) => setSaveStates((all) => ({ ...all, [part]: state })));
+    return {
+      text: make("text", api.writeDocument),
+      notes: make("notes", api.writeNotes),
+      synopsis: make("synopsis", async (id, text) => {
+        let why = "The synopsis could not be saved.";
+        const saved = await change((m) =>
+          // It may have been deleted for good a moment ago. Then there's nothing to do.
+          findNode(m, id)
+            ? api.setSynopsis(id, text).catch((e) => {
+                why = String(e);
+                throw e;
+              })
+            : Promise.resolve(m),
+        );
+        if (!saved) throw why;
+      }),
+    };
+  });
+
+  /** Save what has been typed, without disturbing the cursor. */
+  const flush = useCallback(async () => {
+    const saved = await Promise.all(Object.values(savers).map((s) => s.flush()));
+    return saved.every(Boolean);
+  }, [savers]);
+
   /** Put everything on disk. False means something couldn't be saved. */
   const settle = useCallback(async () => {
     // Leaving a title box is what saves a new title.
     const box = document.activeElement;
-    if (box instanceof HTMLInputElement) box.blur();
+    if (box instanceof HTMLElement && box.matches(".title, .row-item input")) box.blur();
     await queue.current;
-    return saver.flush();
-  }, [saver]);
+    return flush();
+  }, [flush]);
 
   const asked = useRef(0);
   const show = useCallback(
@@ -102,7 +163,7 @@ export function Workspace({ project, onClose }: { project: api.Project; onClose:
       try {
         // Load the new one before letting go of the old one, so a failure
         // leaves you where you were.
-        const html = await api.readDocument(id);
+        const [html, notes] = await Promise.all([api.readDocument(id), api.readNotes(id)]);
         if (!(await settle())) return;
         // Holding down an arrow key asks for many documents. Only the last counts.
         if (ticket !== asked.current) return;
@@ -111,7 +172,7 @@ export function Workspace({ project, onClose }: { project: api.Project; onClose:
         const aboveInTrash = pathTo(trashedNodes(manifest), id).slice(0, -1);
         if (above.length) setOpen(above.map((n) => n.id), true);
         if (isTrashed(manifest, id)) setOpen([TRASH, ...aboveInTrash.map((n) => n.id)], true);
-        setCurrent({ id, html, cursor });
+        setCurrent({ id, html, notes, cursor, version: 0 });
         setError("");
         localStorage.setItem(`last:${projectId}`, id);
       } catch (e) {
@@ -221,10 +282,23 @@ export function Workspace({ project, onClose }: { project: api.Project; onClose:
     [change, remove, setOpen, show],
   );
 
-  /** Save, then do something final. If saving fails, ask first. */
+  /** Save, back up, then do something final. If either fails, ask first. */
   const leave = useCallback(
     async (go: () => void) => {
-      if (await settle()) return go();
+      if (await settle()) {
+        try {
+          await api.backUp();
+          return go();
+        } catch (e) {
+          return setQuestion({
+            title: "Your writing is saved, but the backup failed",
+            text: [String(e)],
+            stay: "Stay",
+            go: "Leave without a backup",
+            onGo: go,
+          });
+        }
+      }
       setQuestion({
         title: "Your last changes are not saved",
         text: [
@@ -238,6 +312,82 @@ export function Workspace({ project, onClose }: { project: api.Project; onClose:
     },
     [settle],
   );
+
+  const backUp = useCallback(async () => {
+    await flush();
+    setBackups(await api.backUp());
+  }, [flush]);
+
+  // One backup now, before anything is touched, and one every half hour.
+  useEffect(() => {
+    const now = () =>
+      backUp().catch((e) => setError(`Your writing is saved, but the backup failed. ${e}`));
+    void now();
+    const timer = setInterval(now, HALF_AN_HOUR);
+    return () => clearInterval(timer);
+  }, [backUp]);
+
+  const openCopy = useCallback(
+    async (file: string) => {
+      const parent = project.folder.slice(0, project.folder.lastIndexOf("/")) || "/";
+      const folder = await api.restoreBackup(file, parent);
+      await leave(() => void api.openProject(folder).then(onSwitch, (e) => setError(String(e))));
+    },
+    [leave, onSwitch, project],
+  );
+
+  const takeSnapshot = useCallback(
+    async (label: string) => {
+      const { current } = newest.current;
+      if (!current || !(await settle())) return;
+      try {
+        await api.takeSnapshot(current.id, label);
+        setSnapshotsTaken((n) => n + 1);
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [settle],
+  );
+
+  const restoreSnapshot = useCallback(
+    async (key: string) => {
+      const { current } = newest.current;
+      if (!current || !(await settle())) return;
+      try {
+        const html = await api.restoreSnapshot(current.id, key);
+        setCurrent((c) =>
+          // A new version number makes a new editor, with the old text in it.
+          c?.id === current.id ? { ...c, html, cursor: "text", version: c.version + 1 } : c,
+        );
+        setSnapshotsTaken((n) => n + 1);
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [settle],
+  );
+
+  const readNow = useCallback(async () => {
+    await flush();
+    return api.readDocument(newest.current.current!.id);
+  }, [flush]);
+
+  /** Open a search result. If it's open already, go to the next place in it. */
+  function pickResult(id: string) {
+    if (id !== current?.id) void show(id, "found");
+    else if (editor.current) goToNext(editor.current, query);
+  }
+
+  const toBinder = () => {
+    setQuery("");
+    // The tree comes back on the next redraw.
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>(".row-item[tabindex='0']")?.focus(),
+    );
+  };
+
+  const onError = useCallback((e: unknown) => setError(String(e)), []);
 
   // Open where you left off.
   useEffect(() => {
@@ -270,49 +420,115 @@ export function Workspace({ project, onClose }: { project: api.Project; onClose:
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      if (event.key === "F9") setShowBinder((on) => !on);
+      else if (event.key === "F10") setShowInspector((on) => !on);
+      if (event.key === "F9" || event.key === "F10") return handled(event);
+
       if (!event.ctrlKey || event.altKey) return;
       const key = event.key.toLowerCase();
       if (key === "n") addNearCurrent(event.shiftKey);
-      else if (key === "s" && !event.shiftKey) void settle();
+      else if (key === "s") void (event.shiftKey ? takeSnapshot("") : settle());
+      else if (key === "f" && !event.shiftKey) {
+        setShowBinder(true);
+        requestAnimationFrame(() => {
+          const box = document.getElementById("search") as HTMLInputElement | null;
+          box?.focus();
+          box?.select();
+        });
+      }
       else return;
+      handled(event);
+    }
+    // This listener is asked before the editor is (that's the `true` below), and
+    // handled keys stop here. Otherwise Ctrl+Shift+S would also be the editor's
+    // own shortcut for strikethrough.
+    function handled(event: KeyboardEvent) {
       event.preventDefault();
+      event.stopPropagation();
     }
     // Clicking over to another window is a good moment to save.
-    const onBlur = () => void saver.flush();
-    window.addEventListener("keydown", onKey);
+    const onBlur = () => void flush();
+    window.addEventListener("keydown", onKey, true);
     window.addEventListener("blur", onBlur);
     return () => {
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("blur", onBlur);
     };
-  }, [addNearCurrent, saver, settle]);
+  }, [addNearCurrent, flush, setShowBinder, setShowInspector, settle, takeSnapshot]);
 
   const node = current ? findNode(manifest, current.id) : undefined;
   const trashed = node ? isTrashed(manifest, node.id) : false;
 
+  const saveState = worst(Object.values(saveStates));
+
+  const binderButton = (
+    <button
+      className="icon"
+      title={`${showBinder ? "Hide" : "Show"} the binder (F9)`}
+      onClick={() => setShowBinder(!showBinder)}
+    >
+      <Icon name="left" />
+    </button>
+  );
+  const left = (
+    <>
+      {!showBinder && binderButton}
+      {node && <strong className="name">{node.title}</strong>}
+    </>
+  );
+  const right = (
+    <button
+      className="icon"
+      title={`${showInspector ? "Hide" : "Show"} the inspector (F10)`}
+      onClick={() => setShowInspector(!showInspector)}
+    >
+      <Icon name="right" />
+    </button>
+  );
+
   return (
     <div className="workspace">
-      <nav className="binder">
+      <nav className="binder" hidden={!showBinder}>
         <header>
           <h1 title={project.folder}>{manifest.title}</h1>
           <button
             className="icon"
-            title="New document (Ctrl+N)"
-            onClick={() => addNearCurrent(false)}
+            title="New"
+            aria-haspopup="menu"
+            onClick={(e) => {
+              const box = e.currentTarget.getBoundingClientRect();
+              setPlusMenu({ x: box.left, y: box.bottom + 2 });
+            }}
           >
             <Icon name="plus" />
           </button>
+          {binderButton}
         </header>
-        <Binder
-          manifest={manifest}
-          current={current?.id ?? null}
-          open={open}
-          setOpen={setOpen}
-          actions={actions}
-        />
+        <SearchBox query={query} setQuery={setQuery} onLeave={toBinder} />
+        {query.trim() ? (
+          <Results
+            query={query}
+            current={current?.id ?? null}
+            fresh={saveState === "saved" ? manifest : null}
+            save={flush}
+            onPick={pickResult}
+            onLeave={toBinder}
+          />
+        ) : (
+          <Binder
+            manifest={manifest}
+            current={current?.id ?? null}
+            open={open}
+            setOpen={setOpen}
+            actions={actions}
+          />
+        )}
         <footer>
           <button className="link" onClick={() => leave(onClose)}>
             Close project
+          </button>
+          <button className="link" disabled={!backups} onClick={() => setShowBackups(true)}>
+            Backups
           </button>
           <button className="icon" title="Light or dark" onClick={switchTheme}>
             <Icon name="contrast" />
@@ -342,12 +558,16 @@ export function Workspace({ project, onClose }: { project: api.Project; onClose:
           // The key gives every document its own editor, and so its own undo:
           // Ctrl+Z can never bring one scene's text into another.
           <Editor
-            key={current.id}
+            key={`${current.id} ${current.version}`}
             id={current.id}
             html={current.html}
             focus={current.cursor === "text"}
+            query={query}
+            jump={current.cursor === "found"}
+            before={left}
+            after={right}
             onReady={(e) => (editor.current = e)}
-            onChange={(html) => saver.changed(current.id, html)}
+            onChange={(html) => savers.text.changed(current.id, html)}
             onWords={setWords}
             title={
               <TitleBox
@@ -359,7 +579,14 @@ export function Workspace({ project, onClose }: { project: api.Project; onClose:
             }
           />
         ) : (
-          <p className="empty">Nothing is open. Ctrl+N makes a new document.</p>
+          <>
+            <div className="toolbar">
+              {left}
+              <span className="push" />
+              {right}
+            </div>
+            <p className="empty">Nothing is open. Ctrl+N makes a new document.</p>
+          </>
         )}
         <footer className="status">
           <span>
@@ -369,6 +596,50 @@ export function Workspace({ project, onClose }: { project: api.Project; onClose:
         </footer>
       </main>
 
+      {current && node && showInspector && (
+        <Inspector
+          id={current.id}
+          synopsis={node.synopsis ?? ""}
+          notes={current.notes}
+          onSynopsis={(text) => savers.synopsis.changed(current.id, () => text)}
+          onNotes={(text) => {
+            savers.notes.changed(current.id, () => text);
+            // So it's still there if you hide the inspector and show it again.
+            setCurrent((c) => c && { ...c, notes: text });
+          }}
+          taken={snapshotsTaken}
+          onTake={takeSnapshot}
+          readNow={readNow}
+          onRestore={restoreSnapshot}
+          onError={onError}
+        />
+      )}
+
+      {plusMenu && (
+        <Menu
+          {...plusMenu}
+          onClose={closePlusMenu}
+          items={[
+            { label: "New document", keys: "Ctrl+N", run: () => addNearCurrent(false) },
+            {
+              label: "New document inside",
+              keys: "Ctrl+Shift+N",
+              run: () => addNearCurrent(true),
+            },
+            null,
+            { label: "New project", run: () => void leave(onClose) },
+          ]}
+        />
+      )}
+      {showBackups && backups && (
+        <BackupsView
+          backups={backups}
+          setBackups={setBackups}
+          onBackUp={backUp}
+          onOpenCopy={openCopy}
+          onClose={() => setShowBackups(false)}
+        />
+      )}
       {question && (
         <Dialog
           title={question.title}
@@ -426,6 +697,20 @@ function TitleBox(props: {
       }}
     />
   );
+}
+
+/** Trouble first, then what's still going on. "Saved" only if everything is. */
+function worst(states: SaveState[]): SaveState {
+  const rank = (s: SaveState) =>
+    typeof s === "object" ? 3 : { unsaved: 2, saving: 1, saved: 0 }[s];
+  return states.reduce((a, b) => (rank(b) > rank(a) ? b : a));
+}
+
+/** A yes or no that is remembered between visits. It starts as yes. */
+function useSwitch(name: string) {
+  const [on, setOn] = useState(() => localStorage.getItem(name) !== "no");
+  useEffect(() => localStorage.setItem(name, on ? "yes" : "no"), [name, on]);
+  return [on, setOn] as const;
 }
 
 function SaveStatus({ state }: { state: SaveState }) {

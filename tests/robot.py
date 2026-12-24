@@ -17,6 +17,7 @@ APP = ROOT / "target/release/ritfang"
 SHOTS = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else None
 PORT = 4455
 CTRL, SHIFT, ENTER, ESC, DELETE, F2 = "\ue009", "\ue008", "\ue007", "\ue00c", "\ue017", "\ue032"
+F9, F10 = "\ue039", "\ue03a"
 LEFT, UP, RIGHT, DOWN = "\ue012", "\ue013", "\ue014", "\ue015"
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 
@@ -406,12 +407,103 @@ def story():
     until(lambda: "djúpt" in app.text(".page"), "the last document")
     expect(app.rows(), looked)
 
+    step("search")
+    app.keys("f", hold=CTRL)
+    app.keys("TÍNA")
+    app.find(".results button")
+    expect(app.js("return [...document.querySelectorAll('.results strong')].map(e => e.innerText)"),
+           ["Kafli 1"])
+    app.keys(ENTER)
+    until(lambda: app.js("return document.querySelectorAll('.page .found').length") == 1, "a mark")
+    expect(app.js("return getSelection().toString()") in ("Tína", ""), True)
+    app.shot("7-search")
+    before = document("Kafli 1")
+    app.keys("zzzz")
+    until(lambda: "Nothing" in app.text(".tree"), "no results")
+    app.keys(ESC)
+    until(lambda: app.rows() == looked, "the binder")
+    expect(document("Kafli 1"), before)
+    app.pick("Djúpt")  # what you typed a moment ago can be found too
+    app.keys(" Glænýtt.")
+    app.keys("f", hold=CTRL)
+    app.keys("glænýtt")
+    app.find(".results button")
+    app.keys(ESC)
+
+    step("hide and show the panels")
+    shown = "return [...document.querySelectorAll('.binder, .inspector')].map(e => e.offsetWidth > 0)"
+    expect(app.js(shown), [True, True])
+    app.keys(F9)
+    app.keys(F10)
+    expect(app.js(shown), [False])
+    app.shot("8-only-the-page")
+    app.click(".toolbar [title='Show the binder (F9)']")
+    app.click("[title='Show the inspector (F10)']")
+    expect(app.js(shown), [True, True])
+
+    step("synopsis and notes")
+    app.pick("Kafli 1")
+    until(lambda: "Tína" in app.text(".page"), "chapter 1")
+    app.click("#synopsis")
+    app.keys("Tína kynnir sig")
+    app.click("#notes")
+    app.keys("Hún er þreytt." + ENTER + "Hatturinn?")
+    app.keys(F10 + F10)
+    expect(app.js("return document.querySelector('#notes').value"), "Hún er þreytt.\nHatturinn?")
+    app.pick("Djúpt")
+    (kafli,) = [n for n in everything(binder()) if n["title"] == "Kafli 1"]
+    expect(kafli["synopsis"], "Tína kynnir sig")
+    expect((FOLDER / f"notes/{kafli['id']}.txt").read_text(), "Hún er þreytt.\nHatturinn?")
+    expect(app.js("return document.querySelector('#notes').value"), "")
+    app.pick("Kafli 1")
+    until(lambda: app.js("return document.querySelector('#synopsis').value") == "Tína kynnir sig", "it")
+
+    step("take a snapshot, ruin the text, go back")
+    good = document("Kafli 1")
+    app.click("#snapshot")
+    app.keys("Fyrir hattinn" + ENTER)
+    app.find(".inspector li")
+    app.click(".page")
+    app.keys("\ue010", hold=CTRL)
+    app.keys(" Allt er ónýtt.")
+    app.shot("9-inspector")
+    app.click(".inspector li button")
+    until(lambda: app.text("dialog ins") == " Allt er ónýtt.", "the change")
+    expect(app.js("return document.activeElement.innerText"), "Close")
+    app.shot("10-snapshot")
+    app.click("dialog .row button:nth-child(2)")
+    until(lambda: "ónýtt" not in app.text(".page"), "the old text")
+    until(lambda: document("Kafli 1") == good, "the old file")
+    until(lambda: "Before going back" in app.text(".inspector"), "a way to return")
+    app.click(".page")
+    app.keys("S", hold=CTRL + SHIFT)
+    expect(app.js("return document.querySelectorAll('.tools [aria-pressed=true]').length"), 0)
+    until(lambda: app.js("return document.querySelectorAll('.inspector li').length") == 3, "three")
+
+    step("open a backup as a copy")
+    app.click(".binder footer .link:nth-child(2)")
+    app.click("dialog .row button:nth-child(2)")
+    until(lambda: len(list(home.glob(".local/share/*/backups/*/*.zip"))) > 1, "backups")
+    app.shot("11-backups")
+    app.click("dialog .backups button")
+    until(lambda: "backup 20" in app.text(".binder h1"), "the copy")
+    expect(app.js("return document.querySelector('.binder').scrollWidth"
+                  " <= document.querySelector('.binder').offsetWidth + 3"), True)
+    copies = [p for p in FOLDER.parent.iterdir() if p != FOLDER]
+    expect(len(copies), 1)
+    app.pick("Kafli 1")
+    until(lambda: app.js("return document.querySelectorAll('.inspector li').length") == 3, "snapshots")
+    # The original was let go of, untouched.
+    with open(FOLDER / ".lock") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    expect(document("Kafli 1"), good)
+
     step("look at both themes")
     app.pick("Kafli 1")
     until(lambda: "Tína" in app.text(".page"), "chapter 1")
-    app.shot("7-first-theme")
+    app.shot("12-first-theme")
     app.click("[title='Light or dark']")
-    app.shot("8-second-theme")
+    app.shot("13-second-theme")
     app.kill()
 
 

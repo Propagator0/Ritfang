@@ -10,17 +10,35 @@ interface Props {
   onGo: () => void;
 }
 
+/** The box itself. It opens as soon as it appears, and Escape closes it. */
+export function Modal(props: { wide?: boolean; onClose: () => void; children: ReactNode }) {
+  return (
+    <dialog
+      className={props.wide ? "wide" : undefined}
+      ref={(d) => {
+        if (!d || d.open) return;
+        d.showModal();
+        // The browser would pick whichever button comes first. We want the safe one.
+        d.querySelector<HTMLElement>(".primary")?.focus();
+      }}
+      onClose={props.onClose}
+    >
+      {props.children}
+    </dialog>
+  );
+}
+
 export function Dialog({ title, children, stay, go, onStay, onGo }: Props) {
   return (
-    <dialog ref={(d) => void (d && !d.open && d.showModal())} onClose={onStay}>
+    <Modal onClose={onStay}>
       <h2>{title}</h2>
       {children}
       <div className="row">
-        <button className="primary" autoFocus onClick={onStay}>
+        <button className="primary" onClick={onStay}>
           {stay}
         </button>
         <button onClick={onGo}>{go}</button>
       </div>
-    </dialog>
+    </Modal>
   );
 }

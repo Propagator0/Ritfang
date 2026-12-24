@@ -24,6 +24,7 @@ export function App() {
     <Workspace
       key={project.manifest.id}
       project={project}
+      onSwitch={setProject}
       onClose={async () => {
         await api.closeProject();
         setProject(null);

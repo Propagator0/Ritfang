@@ -11,8 +11,19 @@ you prove that it works.
 ## Decisions
 
 - **Files are the truth.** A project is a folder with `project.json` and one HTML
-  file per document, named by a random id that never changes. SQLite (FTS5, trigram tokenizer) arrives in slice 6 as an
-  index only: deleting it must never lose anything.
+  file per document, named by a random id that never changes.
+- **Search reads every file, every time.** 500 documents (487,500 words) took
+  about 50 ms, so there is no index to go stale. SQLite with FTS5 was the original
+  plan; add it only if this ever feels slow, and only as an index that can be
+  deleted without losing anything.
+- **Going back to a snapshot takes a snapshot first.** Restoring a backup always
+  makes a new project with its own id. Neither ever replaces anything.
+- **Backups live outside the project** and are skipped if nothing changed. A failed
+  backup is always reported, and never blocks opening or saving.
+- **Text, synopsis and notes each have their own Autosaver.** The status bar shows
+  the worst of the three.
+- **App-wide shortcuts are caught before the editor sees them** (Workspace.tsx),
+  because TipTap has many of its own.
 - **Only `core/` writes project files**, always through `safe_write`. It knows
   nothing about Tauri.
 - **Every node can have both text and children.** There is no folder type.
@@ -46,10 +57,13 @@ Each one leaves a usable app and gets its own branch.
 
 1. **Seed**: write in a few documents, safe saving, installable (done)
 2. **Binder**: nesting, drag and drop, trash (done)
-3. **Safety**: snapshots, automatic backups, inspector (synopsis, notes)
-4. **Scrivenings**: several documents as one continuous text
+3. **Safety**: snapshots, automatic backups, inspector (synopsis,
+   notes), project search, hideable panels (done)
+4. **Scrivenings**: several documents as one continuous text. Also a row for the
+   project itself at the top of the binder (from his mockup): selecting it shows
+   the whole book.
 5. **Views**: corkboard, outliner
-6. **Finding**: search, collections, statistics
+6. **Finding**: collections, statistics
 7. **Compile**: DOCX, PDF, EPUB, Markdown, text
 8. **Homecoming**: import `.scriv` projects
 

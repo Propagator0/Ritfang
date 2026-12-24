@@ -4,9 +4,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod recent;
+mod settings;
 
 use recent::Recent;
-use ritfang_core::{Manifest, NodeId, Place, Project};
+use ritfang_core::{Backup, Found, Manifest, NodeId, Place, Project, Snapshot};
 use serde::Serialize;
 use std::{
     path::{Path, PathBuf},
@@ -151,6 +152,104 @@ fn write_document(open: State<Open>, id: NodeId, html: &str) -> Answer<()> {
     open.with(|p| p.write_document(id, html))
 }
 
+#[tauri::command(async)]
+fn set_synopsis(open: State<Open>, id: NodeId, text: &str) -> Answer<Manifest> {
+    open.change(|p| p.set_synopsis(id, text))
+}
+
+#[tauri::command(async)]
+fn read_notes(open: State<Open>, id: NodeId) -> Answer<String> {
+    open.with(|p| p.read_notes(id))
+}
+
+#[tauri::command(async)]
+fn write_notes(open: State<Open>, id: NodeId, text: &str) -> Answer<()> {
+    open.with(|p| p.write_notes(id, text))
+}
+
+#[tauri::command(async)]
+fn search(open: State<Open>, query: &str) -> Answer<Vec<Found>> {
+    open.with(|p| Ok(p.search(query)))
+}
+
+// Snapshots: older versions of one document.
+
+#[tauri::command(async)]
+fn list_snapshots(open: State<Open>, id: NodeId) -> Answer<Vec<Snapshot>> {
+    open.with(|p| p.snapshots(id))
+}
+
+#[tauri::command(async)]
+fn take_snapshot(open: State<Open>, id: NodeId, label: &str) -> Answer<Snapshot> {
+    open.with(|p| p.take_snapshot(id, label))
+}
+
+#[tauri::command(async)]
+fn read_snapshot(open: State<Open>, id: NodeId, key: &str) -> Answer<String> {
+    open.with(|p| p.read_snapshot(id, key))
+}
+
+#[tauri::command(async)]
+fn restore_snapshot(open: State<Open>, id: NodeId, key: &str) -> Answer<String> {
+    open.with(|p| p.restore_snapshot(id, key))
+}
+
+#[tauri::command(async)]
+fn delete_snapshot(open: State<Open>, id: NodeId, key: &str) -> Answer<()> {
+    open.with(|p| p.delete_snapshot(id, key))
+}
+
+// Backups: the whole project in a zip, somewhere else.
+
+#[derive(Serialize)]
+struct Backups {
+    folder: PathBuf,
+    /// The folder you chose is missing, so `folder` is the normal one for now.
+    stand_in: bool,
+    list: Vec<Backup>,
+}
+
+fn backups_of(app: &AppHandle, open: &Open) -> Answer<Backups> {
+    let (root, stand_in) = settings::backup_root(app)?;
+    open.with(|p| Ok(Backups { folder: p.backup_folder(&root), stand_in, list: p.backups(&root) }))
+}
+
+/// Make a backup if anything changed, and say how things stand.
+#[tauri::command(async)]
+fn back_up(app: AppHandle, open: State<Open>) -> Answer<Backups> {
+    let (root, _) = settings::backup_root(&app)?;
+    open.with(|p| p.back_up(&root))?;
+    backups_of(&app, &open)
+}
+
+/// Keep backups in another folder from now on, starting with one right away.
+#[tauri::command(async)]
+fn set_backup_folder(app: AppHandle, open: State<Open>, folder: PathBuf) -> Answer<Backups> {
+    // Try it before remembering it, so a bad folder is never your setting.
+    open.with(|p| p.back_up(&folder))?;
+    let mut settings = settings::load(&app);
+    settings.backup_folder = Some(folder);
+    settings::save(&app, &settings)?;
+    backups_of(&app, &open)
+}
+
+/// Show the backups in Dolphin, or whatever your file manager is.
+#[tauri::command(async)]
+fn show_backup_folder(app: AppHandle, open: State<Open>) -> Answer<()> {
+    let folder = backups_of(&app, &open)?.folder;
+    std::process::Command::new("xdg-open")
+        .arg(folder)
+        .status()
+        .map(drop)
+        .map_err(|e| format!("The file manager could not be opened: {e}"))
+}
+
+/// Unpack a backup as a separate project and return its folder.
+#[tauri::command(async)]
+fn restore_backup(file: &Path, parent: &Path) -> Answer<PathBuf> {
+    ritfang_core::restore_backup(file, parent).map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -170,6 +269,19 @@ fn main() {
             empty_trash,
             read_document,
             write_document,
+            set_synopsis,
+            read_notes,
+            write_notes,
+            search,
+            list_snapshots,
+            take_snapshot,
+            read_snapshot,
+            restore_snapshot,
+            delete_snapshot,
+            back_up,
+            set_backup_folder,
+            show_backup_folder,
+            restore_backup,
         ])
         .run(tauri::generate_context!())
         .expect("Ritfang could not open its window");

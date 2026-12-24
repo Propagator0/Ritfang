@@ -25,6 +25,14 @@ test("closed nodes hide what is inside them", () => {
   expect(trashRows(manifest, new Set(["trash"])).map((r) => r.id)).toEqual(["trash", "x"]);
 });
 
+test("tree lines run past and end in the right places", () => {
+  const draw = (r: (typeof rows)[number]) =>
+    r.trail.map((on) => (on ? "│ " : "  ")).join("") + (r.depth ? (r.last ? "└ " : "├ ") : "");
+  const m = { ...manifest, binder: [node("a", node("b", node("c")), node("d", node("e")))] };
+  const all = binderRows(m, new Set(["a", "b", "d"]));
+  expect(all.map((r) => draw(r) + r.id)).toEqual(["a", "├ b", "│ └ c", "└ d", "  └ e"]);
+});
+
 test("the middle of a row is inside it, the edges are between", () => {
   expect(dropAt(rows, 1, 0.5, 0, none)?.place).toEqual({ inside: "b" });
   expect(dropAt(rows, 1, 0.1, 0, none)?.place).toEqual({ before: "b" });
