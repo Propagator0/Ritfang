@@ -1,12 +1,12 @@
 use crate::{
-    Error, Result,
+    Error, Result, Thought,
     safe_write::{ensure_folder, remove_leftovers, safe_write, sync_folder},
     tree::{self, Place},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
 };
@@ -49,6 +49,9 @@ pub struct Node {
     pub color_inside: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
+    /// How many words you want this to have, counting everything inside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Node>,
     /// Fields this version doesn't know about are kept and written back.
@@ -70,7 +73,7 @@ pub enum Kind {
 
 /// Only names. What they look like is up to the interface, which has a light and
 /// a dark version of each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Color {
     Red,
@@ -102,6 +105,18 @@ pub struct Manifest {
     /// The sticky note on the project itself.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sticky: String,
+    /// How many words the whole book should have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<u32>,
+    /// How many you want to write in a day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_goal: Option<u32>,
+    /// What a color stands for in this book, like "The thieves" for orange.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub color_names: BTreeMap<Color, String>,
+    /// Stray thoughts that don't belong to anything yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inbox: Vec<Thought>,
     pub binder: Vec<Node>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trash: Vec<Trashed>,
@@ -152,6 +167,10 @@ impl Project {
                 id: Uuid::new_v4(),
                 title: title.to_owned(),
                 sticky: String::new(),
+                goal: None,
+                day_goal: None,
+                color_names: BTreeMap::new(),
+                inbox: Vec::new(),
                 binder: Vec::new(),
                 trash: Vec::new(),
                 extra: Map::new(),
@@ -245,6 +264,30 @@ impl Project {
         self.for_each(ids, |n| n.status = status)
     }
 
+    pub fn set_goal(&mut self, ids: &[NodeId], goal: Option<u32>) -> Result<()> {
+        self.for_each(ids, |n| n.goal = goal.filter(|g| *g > 0))
+    }
+
+    /// The goals that aren't about one document: for the whole book, and for a day.
+    pub fn set_big_goals(&mut self, book: Option<u32>, day: Option<u32>) -> Result<()> {
+        self.change(|m| {
+            m.goal = book.filter(|g| *g > 0);
+            m.day_goal = day.filter(|g| *g > 0);
+            Ok(())
+        })
+    }
+
+    /// Say what a color stands for. An empty name takes it back.
+    pub fn name_color(&mut self, color: Color, name: &str) -> Result<()> {
+        self.change(|m| {
+            match name.trim() {
+                "" => m.color_names.remove(&color),
+                name => m.color_names.insert(color, name.to_owned()),
+            };
+            Ok(())
+        })
+    }
+
     /// Color these, or with `inside` everything in them as well. Then whatever
     /// colors the things inside had are gone: you asked for one color.
     pub fn set_color(&mut self, ids: &[NodeId], color: Option<Color>, inside: bool) -> Result<()> {
@@ -332,8 +375,8 @@ impl Project {
     }
 
     /// Make several documents into one. The first one gets the text, notes, synopses
-    /// and sticky notes of all of them, in the order given, and whatever was inside the
-    /// others. The others go to the trash with their own text still in them, and
+    /// and sticky notes of all of them, in the order given, their word goals added up,
+    /// and whatever was inside the others. The others go to the trash with their own text still in them, and
     /// the first gets a snapshot of how it was. So nothing here is ever lost.
     pub fn merge(&mut self, ids: &[NodeId]) -> Result<NodeId> {
         let [first, rest @ ..] = ids else { return Err(Error::NoSuchDocument) };
@@ -365,11 +408,16 @@ impl Project {
             let node = m.find(*first).ok_or(Error::NoSuchDocument)?;
             let mut synopses = vec![node.synopsis.clone()];
             let mut stickies = vec![node.sticky.clone()];
+            let mut goal = node.goal;
             for (nth, id) in rest.iter().enumerate() {
                 let (parent, index) = tree::locate(&m.binder, *id).ok_or(Error::NoSuchDocument)?;
                 let mut node = tree::take(&mut m.binder, *id).expect("we just found it");
                 synopses.push(node.synopsis.clone());
                 stickies.push(node.sticky.clone());
+                goal = match (goal, node.goal) {
+                    (Some(a), Some(b)) => Some(a.saturating_add(b)),
+                    (a, b) => a.or(b),
+                };
                 // Its children go where it stood if it was inside the first one,
                 // and otherwise after the first one's own.
                 let children = std::mem::take(&mut node.children);
@@ -381,6 +429,7 @@ impl Project {
             let node = m.find_mut(*first).ok_or(Error::NoSuchDocument)?;
             node.synopsis = join(&synopses, "\n");
             node.sticky = join(&stickies, "\n");
+            node.goal = goal;
             tree::check_depth(&m.binder)
         });
         if let Err(e) = done {
@@ -498,7 +547,7 @@ impl Project {
         self.folder.join("snapshots").join(id.to_string())
     }
 
-    fn document_path(&self, id: NodeId) -> PathBuf {
+    pub(crate) fn document_path(&self, id: NodeId) -> PathBuf {
         self.folder.join("docs").join(format!("{id}.html"))
     }
 
@@ -508,7 +557,7 @@ impl Project {
 
     /// Change a copy of the manifest, save it, and only then keep it. If the
     /// change is refused or the save fails, everything stays as it was.
-    fn change(&mut self, edit: impl FnOnce(&mut Manifest) -> Result<()>) -> Result<()> {
+    pub(crate) fn change(&mut self, edit: impl FnOnce(&mut Manifest) -> Result<()>) -> Result<()> {
         let mut next = self.manifest.clone();
         edit(&mut next)?;
         next.format = FORMAT;
@@ -552,7 +601,7 @@ impl Project {
 }
 
 impl Node {
-    fn new(id: NodeId, title: &str) -> Self {
+    pub(crate) fn new(id: NodeId, title: &str) -> Self {
         Node {
             id,
             title: title.trim().to_owned(),
@@ -562,6 +611,7 @@ impl Node {
             color: None,
             color_inside: false,
             status: None,
+            goal: None,
             children: Vec::new(),
             extra: Map::new(),
         }

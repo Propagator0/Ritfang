@@ -1,0 +1,14 @@
+[
+  ["", 0],
+  ["<p></p>\n", 0],
+  ["<p>Það var  einu sinni <strong>kartafla</strong>.</p>\n<p>Hún hét Tína.</p>\n", 8],
+  ["<p>Ég-ið -- sem – var… ekki — don't</p>\n", 5],
+  ["<p>eitt</p>\n<p>tvö</p>\n", 2],
+  ["<p>eitt<br>tvö</p>\n", 2],
+  ["<p>hálf<em>vegis</em> <u>und</u>ar<s>legt</s></p>\n", 2],
+  ["<ul>\n<li>\n<p>a</p>\n</li>\n<li>\n<p>b c</p>\n</li>\n</ul>\n", 3],
+  ["<pre><code>let x = 1;\nx + 1</code></pre>\n", 5],
+  ["<blockquote>\n<p>&lt;b&gt; &amp; 7 &amp;amp;</p>\n</blockquote>\n<hr>\n", 3],
+  ["<p data-tabs=\"4\" style=\"margin-left: calc(2cm * var(--zoom, 1))\">1.\tlína</p>\n", 2],
+  ["<h2>Kafli 12</h2>\n<p>§ ½ ² 漢字 です</p>\n", 6]
+]

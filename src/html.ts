@@ -2,6 +2,7 @@ import type { Extensions } from "@tiptap/core";
 import { getHTMLFromFragment, getSchema } from "@tiptap/core";
 import { DOMParser as Parser, type Node as Doc } from "@tiptap/pm/model";
 import StarterKit, { type StarterKitOptions } from "@tiptap/starter-kit";
+import { Focus } from "./focus";
 import { SearchMarks } from "./marks";
 import { Shapes } from "./shape";
 import { SteadyEnter, SteadyUndo } from "./steady";
@@ -16,6 +17,7 @@ export const starterOptions: Partial<StarterKitOptions> = {
 
 export const sharedExtensions: Extensions = [
   SearchMarks,
+  Focus,
   Shapes,
   TidyPaste,
   SteadyUndo,

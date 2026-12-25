@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { Manifest, Place } from "./api";
+import { useCarry } from "./carry";
 import { Icon } from "./Icon";
 import { iconOf, type LabelActions, labelChoices, StatusMark } from "./labels";
 import { Menu, type MenuEntry } from "./Menu";
+import { RenameBox } from "./Pieces";
 import {
   binderRows,
   type Drop,
@@ -21,6 +23,7 @@ import {
   TRASH,
   trashRows,
 } from "./tree";
+import { many, type Weight } from "./weigh";
 
 const INDENT = 16; // the same number is in style.css as --indent
 
@@ -28,11 +31,15 @@ const INDENT = 16; // the same number is in style.css as --indent
 export interface BinderActions extends LabelActions {
   /** Show these. One, or several as one continuous text. */
   pick: (ids: string[]) => void;
+  /** Show the text of this one, whatever you were looking at. */
+  open: (id: string) => void;
   /** Put the cursor in the text. */
   write: () => void;
   add: (place: Place) => void;
   rename: (id: string, title: string) => void;
-  move: (ids: string[], place: Place) => void;
+  /** Somewhere exact, or a way to work out where. That way is asked when its turn comes,
+   * so when you press a key twice, the second time starts from where the first one ended. */
+  move: (ids: string[], place: Place | ((now: Manifest) => Place | null)) => void;
   trash: (ids: string[]) => void;
   merge: (ids: string[]) => void;
   putBack: (id: string) => void;
@@ -66,7 +73,17 @@ interface Drag {
   drop: Drop | typeof TRASH | null;
 }
 
-export function Binder({ manifest, picked, here, open, setOpen, hidden, actions }: Props) {
+/** How many words everything has. That changes with every key you press, and hundreds of
+ * rows don't, so it takes its own way to the few numbers that show it. */
+export const Weights = createContext<ReadonlyMap<string, Weight>>(new Map());
+
+function Words({ id }: { id: string }) {
+  return <small>{many(useContext(Weights).get(id)?.words ?? 0)}</small>;
+}
+
+/** Drawn again only when something in it has changed, and not while you're writing. */
+export const Binder = memo(function Binder(props: Props) {
+  const { manifest, picked, here, open, setOpen, hidden, actions } = props;
   const inBinder = binderRows(manifest, open, hidden);
   const inTrash = trashRows(manifest, open);
   const rows = [...inBinder, ...inTrash];
@@ -177,8 +194,8 @@ export function Binder({ manifest, picked, here, open, setOpen, hidden, actions 
     if (e.ctrlKey && !e.altKey && !e.shiftKey) {
       if (e.key.startsWith("Arrow")) {
         // One step at a time only makes sense for one at a time.
-        const place = allWith(row.id).length === 1 && step(manifest, row.id, e.key);
-        if (place) actions.move([row.id], place);
+        const { key } = e;
+        if (allWith(row.id).length === 1) actions.move([row.id], (now) => step(now, row.id, key));
       } else if (e.key.toLowerCase() === "z") actions.undo();
       else return;
       e.preventDefault();
@@ -288,6 +305,9 @@ export function Binder({ manifest, picked, here, open, setOpen, hidden, actions 
     ];
   }
 
+  // Something carried here from the cards, the outline or the inbox.
+  const carried = useCarry((c) => (c?.spot?.kind === "branch" ? `${c.spot.where} ${c.spot.over}` : ""));
+
   const drop = drag?.drop;
   const line = drop && drop !== TRASH ? drop.line : undefined;
   const into = drop === TRASH ? TRASH : drop?.into;
@@ -300,6 +320,7 @@ export function Binder({ manifest, picked, here, open, setOpen, hidden, actions 
           ? "below"
           : undefined;
     const isTrash = row.id === TRASH;
+    const under = (where: string) => carried === `${where} ${row.id}`;
     return (
       <div
         key={row.id}
@@ -311,14 +332,25 @@ export function Binder({ manifest, picked, here, open, setOpen, hidden, actions 
         data-here={(row.id === here && !picked.includes(row.id)) || undefined}
         tabIndex={row.id === activeId ? 0 : -1}
         data-id={row.id}
-        data-into={row.id === into || undefined}
-        data-line={!row.inTrash ? lineHere : undefined}
+        data-drop={!row.inTrash || isTrash ? row.id : undefined}
+        data-drop-kind="branch"
+        data-drop-first={row.open ? rows[index + 1]?.id : undefined}
+        data-into={row.id === into || under("inside") || undefined}
+        data-line={
+          row.inTrash ? undefined : (lineHere ?? (under("before") ? "above" : under("after") ? "below" : undefined))
+        }
         data-moving={drag?.ids.includes(row.id) || undefined}
         data-color={row.color}
         data-weak={row.weak || undefined}
         data-hidden={row.hidden}
         data-part={(row.hasChildren && !isTrash) || undefined}
-        style={{ "--depth": row.depth, "--line": line?.depth } as React.CSSProperties}
+        style={
+          {
+            "--depth": row.depth,
+            // Below an open one is inside it, and that's one step further in.
+            "--line": line?.depth ?? row.depth + (row.open && under("after") ? 1 : 0),
+          } as React.CSSProperties
+        }
         onClick={(e) => {
           if (wasDragged() || renaming === row.id) return;
           if (e.shiftKey) pickUpTo(row.id);
@@ -351,7 +383,6 @@ export function Binder({ manifest, picked, here, open, setOpen, hidden, actions 
           <Icon name="chevron" />
         </button>
         <Icon name={iconFor(row)} />
-        {row.status && <StatusMark status={row.status} />}
         {renaming === row.id ? (
           <RenameBox
             title={row.title}
@@ -365,6 +396,8 @@ export function Binder({ manifest, picked, here, open, setOpen, hidden, actions 
           <span>{row.title}</span>
         )}
         {isTrash && row.hasChildren && <small>{manifest.trash!.length}</small>}
+        {row.hasChildren && !row.inTrash && <Words id={row.id} />}
+        {row.status && <StatusMark status={row.status} />}
         {!row.inTrash && row.id !== PROJECT && (
           <button
             className="eye"
@@ -417,7 +450,7 @@ export function Binder({ manifest, picked, here, open, setOpen, hidden, actions 
       {menu && <Menu x={menu.x} y={menu.y} items={menuFor(menu.id)} onClose={closeMenu} />}
     </div>
   );
-}
+});
 
 const iconFor = (row: Row) =>
   row.id === TRASH ? "trash" : row.id === PROJECT ? "book" : iconOf(row.kind, row.hasChildren);
@@ -430,32 +463,6 @@ function Guide(props: { column: number; end?: boolean; branch?: "short" | "long"
       data-end={props.end || undefined}
       data-branch={props.branch}
       style={{ "--column": props.column } as React.CSSProperties}
-    />
-  );
-}
-
-function RenameBox(props: { title: string; onDone: (title: string | null) => void; onKey: () => void }) {
-  const cancelled = useRef(false);
-  return (
-    <input
-      aria-label="New title"
-      defaultValue={props.title}
-      ref={(el) => {
-        // Only when it appears. React calls this again on every redraw.
-        if (el && !el.dataset.ready) {
-          el.dataset.ready = "yes";
-          el.focus();
-          el.select();
-        }
-      }}
-      onBlur={(e) => props.onDone(cancelled.current ? null : e.target.value.trim())}
-      onKeyDown={(e) => {
-        e.stopPropagation();
-        if (e.key !== "Enter" && e.key !== "Escape") return;
-        e.preventDefault();
-        cancelled.current = e.key === "Escape";
-        props.onKey(); // moves the cursor to the row, which ends the renaming
-      }}
     />
   );
 }

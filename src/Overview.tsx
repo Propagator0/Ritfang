@@ -5,7 +5,9 @@ import { Icon } from "./Icon";
 import { iconOf, labelChoices, StatusMark } from "./labels";
 import { LookContext } from "./look";
 import { Menu, type MenuEntry } from "./Menu";
-import { colorOf, findNode, idsIn, isInBinder, PROJECT } from "./tree";
+import { loadSet } from "./Pieces";
+import { Sticky } from "./Sticky";
+import { colorOf, documentsText, findNode, idsIn, isInBinder, PROJECT } from "./tree";
 
 interface Props {
   manifest: Manifest;
@@ -14,17 +16,15 @@ interface Props {
   /** The text of the sticky notes that aren't saved yet. */
   unsaved: (id: string) => string | undefined;
   onSticky: (id: string, text: string) => void;
-  before: ReactNode;
-  after: ReactNode;
 }
 
 type Where = "before" | "inside" | "after";
 
 /** The whole project at a glance: a tree that grows to the right, with room for
  * notes on every branch. */
-export function Overview({ manifest, hidden, actions, unsaved, onSticky, before, after }: Props) {
+export function Overview({ manifest, hidden, actions, unsaved, onSticky }: Props) {
   const { zoom } = useContext(LookContext);
-  const [folded, setFolded] = useState(() => loadFolded(manifest.id));
+  const [folded, setFolded] = useState(() => loadSet(`folded:${manifest.id}`));
   const [menu, setMenu] = useState<{ x: number; y: number; id: string } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   // Which note is being written, so an empty one doesn't vanish under your hands.
@@ -45,7 +45,6 @@ export function Overview({ manifest, hidden, actions, unsaved, onSticky, before,
   const parents = manifest.binder.flatMap(function find(n: Node): string[] {
     return n.children?.length ? [n.id, ...n.children.flatMap(find)] : [];
   });
-  const count = manifest.binder.flatMap(idsIn).length;
 
   /** Pull a card onto another one, or between two. The same as in the binder. */
   function startDrag(down: React.PointerEvent, id: string) {
@@ -182,7 +181,7 @@ export function Overview({ manifest, hidden, actions, unsaved, onSticky, before,
                 <span>{node.title}</span>
                 {isHidden && <Icon name="eyeShut" />}
               </strong>
-              {isRoot && <small>{count === 1 ? "1 document" : `${count} documents`}</small>}
+              {isRoot && <small>{documentsText(manifest.binder)}</small>}
               {node.synopsis && <p>{node.synopsis}</p>}
             </button>
             {!note && writing !== node.id && (
@@ -229,18 +228,17 @@ export function Overview({ manifest, hidden, actions, unsaved, onSticky, before,
   return (
     <>
       <div className="toolbar">
-        {before}
+        <span className="hint">Pull a card to another branch to move it.</span>
         <span className="push" />
         {parents.length > 0 && (
-          <button className="link" onClick={() => fold(parents, !parents.every((p) => folded.has(p)))}>
+          <button className="quiet" onClick={() => fold(parents, !parents.every((p) => folded.has(p)))}>
             {parents.every((p) => folded.has(p)) ? "Unfold all" : "Fold all"}
           </button>
         )}
-        {after}
       </div>
       <div className="overview" ref={tree} onKeyDown={onKeyDown} onContextMenu={openMenu} data-dragging={drag ? "" : undefined}>
         <ul style={{ fontSize: `${(14 * zoom) / 100}px` }}>{branch(root, undefined, false)}</ul>
-        {count === 0 && <p className="hint">Nothing in it yet. Ctrl+N makes the first document.</p>}
+        {manifest.binder.length === 0 && <p className="hint">Nothing in it yet. Ctrl+N makes the first document.</p>}
         {drag && isInBinder(manifest, drag.id) && (
           <div className="ghost" style={{ left: drag.x + 14, top: drag.y + 10 }}>
             {findNode(manifest, drag.id)!.title}
@@ -250,53 +248,4 @@ export function Overview({ manifest, hidden, actions, unsaved, onSticky, before,
       </div>
     </>
   );
-}
-
-function Sticky(props: {
-  text: string;
-  focus: boolean;
-  onChange: (text: string) => void;
-  onFocus: () => void;
-  onDone: () => void;
-}) {
-  const [text, setText] = useState(props.text);
-  const box = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    if (props.focus && document.activeElement !== box.current) box.current?.focus();
-  }, [props.focus]);
-  // Changed from somewhere else, like when two documents are merged.
-  useEffect(() => {
-    if (document.activeElement !== box.current) setText(props.text);
-  }, [props.text]);
-  return (
-    // The same words lie invisibly behind the box and make it as tall as they are.
-    <div className="sticky" data-text={`${text} `}>
-      <textarea
-        ref={box}
-        rows={1}
-        aria-label="Sticky note"
-        placeholder="Note"
-        spellCheck={false}
-        value={text}
-        onChange={(e) => {
-          setText(e.target.value);
-          props.onChange(e.target.value);
-        }}
-        onFocus={props.onFocus}
-        onBlur={props.onDone}
-        onKeyDown={(e) => {
-          e.stopPropagation();
-          if (e.key === "Escape") e.currentTarget.blur();
-        }}
-      />
-    </div>
-  );
-}
-
-function loadFolded(projectId: string): ReadonlySet<string> {
-  try {
-    return new Set(JSON.parse(localStorage.getItem(`folded:${projectId}`) ?? "[]"));
-  } catch {
-    return new Set();
-  }
 }

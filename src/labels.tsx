@@ -69,53 +69,83 @@ export interface LabelActions {
   kind: (ids: string[], kind: Kind) => void;
 }
 
-/** The part of a right-click menu with all of these marks in it. */
-export function labelChoices(manifest: Manifest, ids: string[], actions: LabelActions): Choices[] {
-  const nodes = ids.flatMap((id) => findNode(manifest, id) ?? []);
-  const all = (test: (n: (typeof nodes)[number]) => boolean) => nodes.every(test);
-  const none = <Icon name="none" />;
+/** What a color is called in this book. Without a name it's only a color. */
+export function colorName(manifest: Manifest, color: Color): string {
+  return manifest.color_names?.[color] ?? color[0]!.toUpperCase() + color.slice(1);
+}
 
-  const colors = (label: string, inside: boolean): Choices => ({
-    label,
+export const statusName = (status: Status | undefined) =>
+  STATUSES.find(([s]) => s === status)?.[1] ?? "No status";
+/** 0 for a draft up to 3 for done, and -1 for nothing at all. */
+export const statusRank = (status: Status | undefined) => STATUSES.findIndex(([s]) => s === status);
+export const kindName = (kind: Kind) => KINDS.find(([k]) => k === kind)?.[1] ?? "Text";
+export const STATUS_ORDER = STATUSES.map(([status]) => status);
+
+const none = <Icon name="none" />;
+const nodesOf = (manifest: Manifest, ids: string[]) => ids.flatMap((id) => findNode(manifest, id) ?? []);
+
+export function colorChoices(
+  manifest: Manifest,
+  ids: string[],
+  actions: LabelActions,
+  inside = false,
+): Choices {
+  const nodes = nodesOf(manifest, ids);
+  return {
+    label: inside ? "Color, with everything inside" : "Color",
     options: [
       {
         name: "No color",
         icon: none,
-        on: all((n) => !n.color),
+        on: nodes.every((n) => !n.color),
         run: () => actions.color(ids, null, inside),
       },
       ...COLORS.map((color) => ({
-        name: color[0]!.toUpperCase() + color.slice(1),
+        name: colorName(manifest, color),
         icon: <i className="swatch" data-color={color} />,
-        on: all((n) => n.color === color && !!n.color_inside === inside),
+        on: nodes.every((n) => n.color === color && !!n.color_inside === inside),
         run: () => actions.color(ids, color, inside),
       })),
     ],
-  });
+  };
+}
 
-  return [
-    colors("Color", false),
-    ...(nodes.some((n) => n.children?.length) ? [colors("Color, with everything inside", true)] : []),
-    {
-      label: "Status",
-      options: [
-        { name: "No status", icon: none, on: all((n) => !n.status), run: () => actions.status(ids, null) },
-        ...STATUSES.map(([status, name]) => ({
-          name,
-          icon: <StatusMark status={status} />,
-          on: all((n) => n.status === status),
-          run: () => actions.status(ids, status),
-        })),
-      ],
-    },
-    {
-      label: "Kind",
-      options: KINDS.map(([kind, name, icon]) => ({
+export function statusChoices(manifest: Manifest, ids: string[], actions: LabelActions): Choices {
+  const nodes = nodesOf(manifest, ids);
+  return {
+    label: "Status",
+    options: [
+      { name: "No status", icon: none, on: nodes.every((n) => !n.status), run: () => actions.status(ids, null) },
+      ...STATUSES.map(([status, name]) => ({
         name,
-        icon: <Icon name={icon} />,
-        on: all((n) => n.kind === kind),
-        run: () => actions.kind(ids, kind),
+        icon: <StatusMark status={status} />,
+        on: nodes.every((n) => n.status === status),
+        run: () => actions.status(ids, status),
       })),
-    },
+    ],
+  };
+}
+
+export function kindChoices(manifest: Manifest, ids: string[], actions: LabelActions): Choices {
+  const nodes = nodesOf(manifest, ids);
+  return {
+    label: "Kind",
+    options: KINDS.map(([kind, name, icon]) => ({
+      name,
+      icon: <Icon name={icon} />,
+      on: nodes.every((n) => n.kind === kind),
+      run: () => actions.kind(ids, kind),
+    })),
+  };
+}
+
+/** The part of a right-click menu with all of these marks in it. */
+export function labelChoices(manifest: Manifest, ids: string[], actions: LabelActions): Choices[] {
+  const hasInside = nodesOf(manifest, ids).some((n) => n.children?.length);
+  return [
+    colorChoices(manifest, ids, actions),
+    ...(hasInside ? [colorChoices(manifest, ids, actions, true)] : []),
+    statusChoices(manifest, ids, actions),
+    kindChoices(manifest, ids, actions),
   ];
 }

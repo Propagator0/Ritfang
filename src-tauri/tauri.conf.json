@@ -10,7 +10,7 @@
   },
   "app": {
     "windows": [
-      { "title": "Ritfang", "width": 1100, "height": 760, "minWidth": 560, "minHeight": 400 }
+      { "title": "Ritfang", "width": 1240, "height": 780, "minWidth": 560, "minHeight": 400 }
     ],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"

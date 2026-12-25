@@ -1,8 +1,11 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Icon } from "./Icon";
 
 export interface MenuItem {
   label: string;
   keys?: string;
+  /** For something that is on or off: a check mark, or room for one. */
+  on?: boolean;
   run: () => void;
 }
 
@@ -78,7 +81,8 @@ export function Menu({ x, y, items, onClose }: Props) {
         ) : (
           <button
             key={item.label}
-            role="menuitem"
+            role={item.on === undefined ? "menuitem" : "menuitemcheckbox"}
+            aria-checked={item.on}
             data-line
             onPointerEnter={(e) => e.currentTarget.focus()}
             onClick={() => {
@@ -86,7 +90,12 @@ export function Menu({ x, y, items, onClose }: Props) {
               item.run();
             }}
           >
-            {item.label}
+            <span>
+              {item.on !== undefined && (
+                <i className="tick">{item.on && <Icon name="check" />}</i>
+              )}
+              {item.label}
+            </span>
             {item.keys && <kbd>{item.keys}</kbd>}
           </button>
         ),

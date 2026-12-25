@@ -30,7 +30,31 @@ you prove that it works.
   something inside looks like a folder. `kind` only picks the icon (and, for code, the
   letters).
 - **The project's row is not a node.** It shows the overview, and with Ctrl+1 the whole
-  book. A `View` remembers which (`flow`), so pass that on when you open it again.
+  book. A `View` remembers which (`mode`, `flow`), so pass that on when you open it again.
+- **Four modes, one selection** (`Mode` in travel.ts). Cards, outline and overview load no
+  text. `shelf` (localStorage) says how things with others inside them open.
+- **Everything about cards and rows that can be worked out without a screen is in board.ts.**
+- **Every drag goes through carry.ts**, except inside the binder and the overview. What can
+  be dropped on says so with `data-drop`. The one being pulled needn't know what's there.
+- **A place that depends on where things are is worked out in the queue** (`move` takes a
+  function). Otherwise the second of two fast key presses starts from an old binder.
+- **Goals**: a thing's own goal comes first, else what's inside it adds up. Only kinds text
+  and code are the book (weigh.ts), for the day as well.
+- **Words today are counted as they're typed on the page**, not by comparing the project
+  with yesterday's. So moving, merging and going back to a snapshot don't count. A day ends
+  at four in the morning (day.ts).
+- **days.json is its own file**, because it's written all the time and can be lost without
+  hurting a word. If it's damaged it's set aside and a new one is begun.
+- **Words are counted in Rust and in TypeScript**, and both read tests/counting.json. Change
+  one and the other's test fails.
+- **A thought becomes a document in one step in `core`**, so it's never in both places or
+  in neither.
+- **Focus is painted**, like search marks. It never touches the text.
+- **Word counts reach the binder by a context** (`Weights`), and the binder is memoized.
+  Passing them down as props made every key press draw 500 rows again.
+- **The middle part says how much room it has** (`data-room`, `data-tiny`), and style.css
+  leaves things out. It has to work at 711 px, half of a 1422 px screen.
+- **No buttons for things that don't work yet.** His design has more in it than the app.
 - **A color with everything inside is said once**, on the parent (`color_inside`), and
   never copied to the children. The weaker version is worked out when drawing (tree.ts).
 - **The eye is only a view** (localStorage). It must never decide what gets compiled.
@@ -78,7 +102,8 @@ you prove that it works.
 - **A missing document file is an error**, never an empty page.
 - **One Ritfang per project**, enforced by a lock on `.lock`.
 - **Unknown JSON fields are kept.** `format` goes up only when an older version
-  would misread the project. It is now 3 (colors, status, kinds, indents).
+  would misread the project. It is still 3: goals, thoughts and color names are only
+  additions.
 - **A single document has its own editor**, so undo can't cross documents. On the
   long page undo covers all of it, and starts over when the binder changes.
 - **Compile (slice 8) has two stages:** Rust assembles the manuscript, then
@@ -98,10 +123,14 @@ Each one leaves a usable app and gets its own branch.
    merging, and a row for the project itself in the binder (done)
 5. **Comfort**: his first long list of wishes: the overview with sticky notes, ruler, zoom,
    paste options, emojis, colors, status, kinds, the eye, and his logo (done)
-6. **Views**: corkboard, outliner
-7. **Finding**: collections, statistics
+6. **Views**: his own design (seven screens, December 2026) became the desk: rail, cards,
+   outline, goals and the triangle, focus, Ctrl+P, stray thoughts (done)
+7. **Finding**: collections, more statistics
 8. **Compile**: DOCX, PDF, EPUB, Markdown, text
 9. **Homecoming**: import `.scriv` projects
+
+From his design and still to come: Weave (threads through the scenes), the book maker
+(with slice 8), tabs, comments, tracked changes, footnotes, links between documents, a cast.
 
 Also wanted: splitting a document at the cursor, spellcheck, split view, research
 attachments, custom metadata, document templates, a quick-capture inbox. He has more

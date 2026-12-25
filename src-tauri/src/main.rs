@@ -7,12 +7,14 @@ mod clipboard;
 mod recent;
 mod settings;
 
+use jiff::{Timestamp, civil::Date};
 use recent::Recent;
 use ritfang_core::{
-    Backup, Color, Found, Kind, Manifest, NodeId, Place, Project, Snapshot, Status,
+    Backup, Color, Found, Kind, Manifest, Measure, NodeId, Place, Project, Snapshot, Status,
 };
 use serde::Serialize;
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
 };
@@ -224,6 +226,60 @@ fn set_color(
 }
 
 #[tauri::command(async)]
+fn set_goal(open: State<Open>, ids: Vec<NodeId>, goal: Option<u32>) -> Answer<Manifest> {
+    open.change(|p| p.set_goal(&ids, goal))
+}
+
+#[tauri::command(async)]
+fn set_big_goals(open: State<Open>, book: Option<u32>, day: Option<u32>) -> Answer<Manifest> {
+    open.change(|p| p.set_big_goals(book, day))
+}
+
+#[tauri::command(async)]
+fn name_color(open: State<Open>, color: Color, name: &str) -> Answer<Manifest> {
+    open.change(|p| p.name_color(color, name))
+}
+
+/// How many words are in each document, and when it was last touched.
+#[tauri::command(async)]
+fn measure(open: State<Open>) -> Answer<Vec<Measure>> {
+    open.with(|p| Ok(p.measure()))
+}
+
+#[tauri::command(async)]
+fn read_days(open: State<Open>) -> Answer<BTreeMap<Date, i64>> {
+    open.with(|p| p.days())
+}
+
+#[tauri::command(async)]
+fn write_day(open: State<Open>, day: Date, words: i64) -> Answer<()> {
+    open.with(|p| p.set_day(day, words))
+}
+
+// The inbox. A thought isn't a document, so it has no place in the binder until you
+// give it one.
+
+#[tauri::command(async)]
+fn add_thought(open: State<Open>, text: &str, at: Option<Timestamp>) -> Answer<Manifest> {
+    open.change(|p| p.add_thought(text, at))
+}
+
+#[tauri::command(async)]
+fn edit_thought(open: State<Open>, id: NodeId, text: &str) -> Answer<Manifest> {
+    open.change(|p| p.edit_thought(id, text))
+}
+
+#[tauri::command(async)]
+fn drop_thought(open: State<Open>, id: NodeId) -> Answer<Manifest> {
+    open.change(|p| p.drop_thought(id))
+}
+
+#[tauri::command(async)]
+fn plant_thought(open: State<Open>, id: NodeId, place: Place) -> Answer<(NodeId, Manifest)> {
+    open.with(|p| Ok((p.plant_thought(id, place)?, p.manifest().clone())))
+}
+
+#[tauri::command(async)]
 fn read_notes(open: State<Open>, id: NodeId) -> Answer<String> {
     open.with(|p| p.read_notes(id))
 }
@@ -302,7 +358,17 @@ fn set_backup_folder(app: AppHandle, open: State<Open>, folder: PathBuf) -> Answ
 /// Show the backups in Dolphin, or whatever your file manager is.
 #[tauri::command(async)]
 fn show_backup_folder(app: AppHandle, open: State<Open>) -> Answer<()> {
-    let folder = backups_of(&app, &open)?.folder;
+    show(&backups_of(&app, &open)?.folder)
+}
+
+/// Show the project itself: the plain files that are your writing.
+#[tauri::command(async)]
+fn show_project_folder(open: State<Open>) -> Answer<()> {
+    let folder = open.with(|p| Ok(p.folder().to_owned()))?;
+    show(&folder)
+}
+
+fn show(folder: &Path) -> Answer<()> {
     std::process::Command::new("xdg-open")
         .arg(folder)
         .status()
@@ -350,6 +416,16 @@ fn main() {
             set_kind,
             set_status,
             set_color,
+            set_goal,
+            set_big_goals,
+            name_color,
+            measure,
+            read_days,
+            write_day,
+            add_thought,
+            edit_thought,
+            drop_thought,
+            plant_thought,
             read_notes,
             write_notes,
             search,
@@ -361,6 +437,7 @@ fn main() {
             back_up,
             set_backup_folder,
             show_backup_folder,
+            show_project_folder,
             restore_backup,
             read_clipboard,
         ])

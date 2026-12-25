@@ -28,7 +28,8 @@ ordinary folder:
 ```
 Tina.ritfang/
   project.json       the binder and the trash: titles, order, nesting, colors,
-                     status, synopses and sticky notes
+                     status, goals, synopses, sticky notes and stray thoughts
+  days.json          how many words you wrote each day
   docs/<id>.html     one file per document
   notes/<id>.txt     your notes about a document
   snapshots/<id>/    older versions of a document
@@ -41,12 +42,64 @@ says which title belongs to which file.
 Any browser or text editor can open those files. If you edit a document in Kate,
 close the project in Ritfang first, or Ritfang will save its own version over yours.
 
-## The overview
+## Four ways to look at it
 
-Click the project's name at the top of the binder. The whole book is there as a tree
-that grows to the right, with the synopses on it. Click something to go there, pull it
+The buttons at the top, or Ctrl+1 to Ctrl+4. They all show the same documents, so
+whatever you do in one is done in the others too. Choose Cards or Outline once, and
+from then on everything with something inside opens that way, until you choose Overview.
+
+**Write** is the page. From the cards or the outline, it opens the one you've chosen.
+
+**Cards** has a card for every scene, with its synopsis. Click a synopsis to write on it,
+and Tab goes on to the next card. Pull cards to where they belong: between two others,
+into another part, or over to the binder. Double-click one to open its text. The board
+can also be sorted by color or by status, and there, pulling a card into another group
+gives it that color or status. Click the name of a color to call it something else, like
+"The thieves".
+
+**Outline** is the same as a table, with words and goals. Everything in it can be changed
+right there. When it's sorted by words, status or when you last touched it, it's a plain
+list of scenes and nothing can be moved.
+
+**Overview** is always the whole book, as a tree that grows to the right. Click something to go there, pull it
 somewhere else, or right-click it. Point at a card and a little yellow corner appears:
 that sticks a note on the branch.
+
+The arrows at the top left go back to where you were, like in a browser, and the cursor
+is where you left it.
+
+## Goals, and the triangle
+
+The triangle at the bottom fills up as you write, and is whole when you've written what
+you meant to today. Click it to say how much that is. The same panel has a goal for the
+whole book, the last two weeks, and when you'd be finished at this pace.
+
+A scene or a part can have a goal of its own: click its words in the outline, or use
+Details in the inspector. A part without one gets what its scenes add up to. Research,
+people, places and ideas aren't part of the book, so they don't count, not for the day
+either.
+
+A day lasts until four in the morning, so writing past midnight still belongs to the
+evening. Cutting counts against you: it's the difference that counts, not the keys. And
+moving, merging or throwing away a scene is not writing, so that changes nothing.
+
+## Only the words
+
+F11 takes everything away except the text. The paragraph you're in is bright, the rest
+steps back, and the line you write on stays where it is. Esc brings the desk back.
+
+## Stray thoughts
+
+Ctrl+Space, wherever you are in Ritfang. Write it down, press Enter, and you're back at
+the same letter. It waits in the inbox, the tray at the left edge, until you know where
+it belongs. Then pull it onto the cards, the outline or the binder, and it becomes a
+document with your thought as its synopsis.
+
+## Go to, or do
+
+Ctrl+P and a few letters of a title. It finds "Atriði" if you type "atridi". Everything
+Ritfang can do is in the same list, with its keys, so you never have to remember this
+page.
 
 ## Many scenes as one text
 
@@ -109,7 +162,7 @@ can the menu with the three dots, for text that's already on the page.
   and every half hour if anything changed. They are in
   `~/.local/share/is.ritfang.app/backups` until you choose another folder. That is
   the same disk as your projects, so an external drive or a synced folder is
-  safer: Backups, at the bottom of the binder, then Change. If that drive isn't
+  safer: the shield at the bottom left, then Change. If that drive isn't
   plugged in, backups go in the normal place until it is.
 - **To get a backup back**, choose "Open a copy" in Backups, or "Open a backup" on
   the first screen. It becomes a new project and never replaces the old one.
@@ -122,7 +175,12 @@ Anywhere:
 |---|---|
 | Ctrl+N | New document below this one |
 | Ctrl+Shift+N | New document inside this one |
-| Ctrl+1 | Out to everything around this document as one text, and back in |
+| Ctrl+1 | Write. In the text: out to everything around this document, and back in |
+| Ctrl+2, Ctrl+3, Ctrl+4 | Cards, outline, overview |
+| Alt+Left, Alt+Right | Back to where you were, and forward |
+| Ctrl+P | Go to a document, or do something |
+| Ctrl+Space | A stray thought |
+| F11 | Only the words (Esc to leave) |
 | Ctrl+F | Search the whole project |
 | Ctrl+Shift+V | Paste options |
 | Ctrl++, Ctrl+-, Ctrl+0 | Larger, smaller, back to 100% (so does Ctrl with the mouse wheel) |
@@ -148,7 +206,21 @@ In the binder:
 | Ctrl+Z | Undo a move or a trip to the trash |
 | Enter, or just start typing | Go to the text |
 
-When you drag, the middle of a row means "inside it" and the edges mean
+On the cards and in the outline:
+
+| Keys | What they do |
+|---|---|
+| Arrows | Go to another one (with Shift: pick several) |
+| Ctrl+arrows | Move it |
+| Just start typing | Write its synopsis |
+| Tab | While writing one: on to the next synopsis (Shift+Tab: back) |
+| Enter | Open its text |
+| Ctrl+N | A new one after this, without leaving |
+| F2 | Rename |
+| Delete | Move to trash |
+| Ctrl+Z | Undo a move or a trip to the trash |
+
+In the binder, when you drag, the middle of a row means "inside it" and the edges mean
 "between". At the end of a nested part, pull left to come back out a level.
 
 ## If the window opens blank
@@ -167,14 +239,23 @@ src-tauri/   the window, and the list of things the interface may ask core to do
 src/         what you see (React and TypeScript)
   api.ts        every question the interface can ask
   autosave.ts   when to save
-  Search.tsx    the search box and its results
-  Inspector.tsx synopsis, notes and snapshots
   Workspace.tsx holds everything together: what's open, saving, undo
+  Rail.tsx, Top.tsx, Status.tsx   the edges of the desk: left, top and bottom
   Binder.tsx    the tree on the left: clicking, dragging, keys
   tree.ts       the thinking behind it: what would dropping here do?
   Editor.tsx    the page for one document, and the toolbar
   Flow.tsx      the long page for many
+  focus.ts      what F11 does to the page
+  Board.tsx     the cards, and Outline.tsx the table
+  board.ts      the thinking behind both: what goes where, in which order?
+  carry.ts      dragging, from anywhere to anywhere
   Overview.tsx  the big tree with the sticky notes
+  Search.tsx    the search box and its results
+  Palette.tsx   Ctrl+P, and find.ts how it finds things
+  Inbox.tsx     the stray thoughts, and Slip.tsx the paper you write them on
+  Inspector.tsx the panel on the right, and Progress.tsx its last page
+  weigh.ts      adding up words and goals, and day.ts what a day is
+  travel.ts     back and forward
   Ruler.tsx     the ruler, and shape.ts what it does to a paragraph
   paste.ts      the paste options, tidy.ts the cleaning, emoji.ts the emojis
   scenes.ts     what keeps the scenes on it apart, whatever you do

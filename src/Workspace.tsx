@@ -1,27 +1,42 @@
 import type { Editor as TipTap } from "@tiptap/react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import * as api from "./api";
 import { Autosaver, type SaveState } from "./autosave";
 import { BackupsView } from "./BackupsView";
-import { Binder, type BinderActions } from "./Binder";
-import { Dialog } from "./Dialog";
+import { Binder, Weights } from "./Binder";
+import { Board } from "./Board";
+import { paintAll } from "./board";
+import type { Spot } from "./carry";
+import { writersDay } from "./day";
+import { Dialog, Modal } from "./Dialog";
 import { Editor, whereYouWere } from "./Editor";
 import { removeEmojis } from "./emoji";
 import { Flow } from "./Flow";
 import { Icon } from "./Icon";
-import { Inspector } from "./Inspector";
+import { Inbox } from "./Inbox";
+import { Inspector, useInspectorTab } from "./Inspector";
 import { LookContext, useLook } from "./look";
 import { center, goToNext } from "./marks";
-import { Menu } from "./Menu";
+import type { MenuEntry } from "./Menu";
+import { Outline } from "./Outline";
 import { Overview } from "./Overview";
+import { type Command, Palette } from "./Palette";
 import { PasteView } from "./PasteView";
+import { Ghost, loadSet, MenuButton, RenameBox, useChoice, useSwitch } from "./Pieces";
+import { Rail, type Side } from "./Rail";
 import { type SceneText, sceneSpots } from "./scenes";
 import { Results, SearchBox } from "./Search";
+import type { ShelfActions } from "./shelf";
+import { Slip } from "./Slip";
 import { Splitter } from "./Splitter";
+import { StatusBar, todayText } from "./Status";
+import { type Crumb, Top } from "./Top";
+import { arrive, type Mode, nextStop, noteAt, NOWHERE, type Stop, type Trail } from "./travel";
 import {
   binderRows,
+  documentsText,
   findNode,
   idsIn,
   inOrder,
@@ -36,7 +51,9 @@ import {
   TRASH,
   trashedNodes,
 } from "./tree";
-import { Zoom } from "./Zoom";
+import { Triangle } from "./Triangle";
+import { useWords } from "./useWords";
+import { isInBook, NO_WEIGHT, wordsText } from "./weigh";
 
 /** Where the cursor goes when a page opens. "stay" leaves it in the binder, and
  * "found" does too, but scrolls to what you searched for. */
@@ -48,9 +65,11 @@ interface View {
   key: number;
   /** What you picked in the binder. */
   picked: string[];
-  /** With everything inside it? Without that, the project shows its overview. */
+  /** As text, as cards, as an outline, or the big tree. */
+  mode: Mode;
+  /** For the text: with everything inside it? */
   flow: boolean;
-  /** The documents that belong on the page because of that... */
+  /** The documents that belong on the page because of that. None, if it isn't text... */
   ids: string[];
   /** ...and the text of all that could be read. */
   scenes: SceneText[];
@@ -80,8 +99,19 @@ interface Question {
   onGo: () => void;
 }
 
-/** The things you can type about a document, each saved by itself. */
-type Part = "text" | "synopsis" | "notes" | "sticky";
+/** The things you can type about a document, each saved by itself. And the number of
+ * words you've written today. */
+type Part = "text" | "synopsis" | "notes" | "sticky" | "day";
+
+/** Which documents belong on the page. Only text has any: cards and tables are drawn
+ * from the binder alone. */
+const idsFor = (
+  m: api.Manifest,
+  { picked, mode, flow }: Pick<View, "picked" | "mode" | "flow">,
+  hidden: ReadonlySet<string>,
+) => (mode === "write" ? pageFor(m, picked, flow, hidden) : []);
+
+const isShelf = (mode: Mode | undefined) => mode === "cards" || mode === "outline";
 
 interface Props {
   project: api.Project;
@@ -102,8 +132,8 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
     synopsis: "saved",
     notes: "saved",
     sticky: "saved",
+    day: "saved",
   });
-  const [words, setWords] = useState(0);
   const [error, setError] = useState("");
   const [question, setQuestion] = useState<Question | null>(null);
   const [open, setOpenSet] = useState(() => loadSet(`open:${projectId}`));
@@ -120,6 +150,21 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
   const [showBinder, setShowBinder] = useSwitch("show-binder");
   // Always closed when you open a project. F10 brings it out when you want it.
   const [showInspector, setShowInspector] = useState(false);
+  const [tab, setTab] = useInspectorTab();
+  const [side, setSide] = useChoice<Side>("side", ["binder", "inbox"]);
+  // How things with something inside them open: as cards, as an outline, or as they
+  // always did (the project as its overview, and the rest as text).
+  const [shelf, setShelf] = useChoice<"cards" | "outline" | "">("shelf", ["", "cards", "outline"]);
+  // The places you've been, for back and forward.
+  const [trail, setTrail] = useState<Trail>(NOWHERE);
+  // Something just made on the cards or in the outline, waiting for its title.
+  const [naming, setNaming] = useState<string | null>(null);
+  const [focus, setFocus] = useState(false);
+  const [palette, setPalette] = useState(false);
+  const [slip, setSlip] = useState(false);
+  const slipDraft = useRef("");
+  // Something was typed that isn't in the binder yet. Whoever else shows it should know.
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
   // Does picking a document also show everything inside it?
   const [flowOn, setFlowOn] = useSwitch("flow", false);
   // What the eye in the binder leaves out of the long page.
@@ -128,30 +173,26 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
   const { zoomBy, ...page } = useLook(projectId);
   const { zoom, width, setZoom, setWidth } = page;
   const look = useMemo(
-    () => ({ zoom, width, setZoom, setWidth, ruler: showRuler }),
-    [zoom, width, setZoom, setWidth, showRuler],
+    () => ({ zoom, width, setZoom, setWidth, ruler: showRuler, focus }),
+    [zoom, width, setZoom, setWidth, showRuler, focus],
   );
   // A few words in the status bar about what just happened. They go by themselves.
-  const [said, setSaid] = useState<{ text: string; again?: () => void } | null>(null);
+  const [said, setSaid] = useState<{ text: string; does?: string; run?: () => void } | null>(null);
   useEffect(() => {
     if (!said) return;
     const timer = setTimeout(() => setSaid(null), 8000);
     return () => clearTimeout(timer);
   }, [said]);
   const [pasting, setPasting] = useState(false);
-  const [moreMenu, setMoreMenu] = useState<{ x: number; y: number } | null>(null);
-  const closeMoreMenu = useCallback(() => setMoreMenu(null), []);
   const [backups, setBackups] = useState<api.Backups | null>(null);
   const [showBackups, setShowBackups] = useState(false);
-  const [plusMenu, setPlusMenu] = useState<{ x: number; y: number } | null>(null);
-  const closePlusMenu = useCallback(() => setPlusMenu(null), []);
   const [snapshotsTaken, setSnapshotsTaken] = useState(0);
 
   const editor = useRef<TipTap | null>(null);
 
   // Values that are always the newest, for work that finishes later.
-  const newest = useRef({ manifest, view, here, open, flowOn, hidden });
-  Object.assign(newest.current, { view, here, open, flowOn, hidden });
+  const newest = useRef({ manifest, view, here, open, flowOn, hidden, shelf, trail, focus });
+  Object.assign(newest.current, { view, here, open, flowOn, hidden, shelf, trail, focus });
 
   const setOpen = useCallback(
     (ids: string | string[], isOpen: boolean) => {
@@ -215,6 +256,8 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
       notes: make("notes", api.writeNotes),
       synopsis: makeInBinder("synopsis", api.setSynopsis),
       sticky: makeInBinder("sticky", (id, text) => api.setSticky(id === PROJECT ? null : id, text)),
+      // Here the "document" is a day, and its "text" how many words.
+      day: make("day", (day, words) => api.writeDay(day, Number(words))),
     };
   });
 
@@ -224,11 +267,37 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
     return saved.every(Boolean);
   }, [savers]);
 
+  const saveDay = useCallback(
+    (day: string, words: number) => savers.day.changed(day, () => String(words)),
+    [savers],
+  );
+  const onError = useCallback((e: unknown) => setError(String(e)), []);
+  const { counts, touched, weights, days, onCount } = useWords({
+    manifest,
+    again: snapshotsTaken,
+    flush,
+    saveDay,
+    onError,
+  });
+
+  /** A synopsis or a sticky note, typed on a card, in the outline or in the inspector. */
+  const onType = useCallback(
+    (part: "synopsis" | "sticky", id: string, text: string) => {
+      savers[part].changed(id, () => text);
+      redraw();
+    },
+    [savers],
+  );
+  const unsaved = useCallback(
+    (part: "synopsis" | "sticky", id: string) => savers[part].pending(id),
+    [savers],
+  );
+
   /** Put everything on disk. False means something couldn't be saved. */
   const settle = useCallback(async () => {
     // Leaving a title box is what saves a new title.
     const box = document.activeElement;
-    if (box instanceof HTMLElement && box.matches(".title, .row-item input")) box.blur();
+    if (box instanceof HTMLElement && box.matches(".title, .rename, .number")) box.blur();
     await queue.current;
     return flush();
   }, [flush]);
@@ -247,17 +316,27 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
    * old page and the new one, and you may still be typing in it.
    */
   const openPage = useCallback(
-    async (picked: string[], how: { cursor: Cursor; at?: string | null; flow?: boolean }) => {
+    async (
+      picked: string[],
+      how: {
+        cursor: Cursor;
+        at?: string | null;
+        flow?: boolean;
+        mode?: Mode;
+        /** Going back or forward: which place this is on the trail. */
+        stop?: number;
+      },
+    ) => {
       const ticket = ++asked.current;
-      // The project opens as its overview, whatever you do with chapters.
-      const flow = how.flow ?? (picked[0] === PROJECT ? false : newest.current.flowOn);
+      const mode = how.mode ?? usualMode(newest.current.manifest, picked, how.flow, newest.current.shelf);
+      const flow = mode === "write" && (how.flow ?? (picked[0] === PROJECT || newest.current.flowOn));
       opening.current = true;
       let opened = false;
       try {
         while (!opened) {
           if (!(await settle())) return false;
           const { manifest, hidden } = newest.current;
-          const ids = pageFor(manifest, picked, flow, hidden);
+          const ids = idsFor(manifest, { picked, mode, flow }, hidden);
           const loaded = ids.length ? await api.readDocuments(ids) : [];
           // Holding down an arrow key asks for many pages. Only the last counts.
           if (ticket !== asked.current) return false;
@@ -277,11 +356,18 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
           }
           // All at once and right now. A key press in between would land on the old
           // page after we had read it, and be forgotten.
-          const at = scenes.some((s) => s.id === how.at) ? how.at! : null;
+          const isThere =
+            mode === "write"
+              ? scenes.some((s) => s.id === how.at)
+              : isShelf(mode) && !!how.at && isInBinder(manifest, how.at);
+          const at = isThere ? how.at! : null;
+          const left = noteAt(newest.current.trail, newest.current.here);
+          const stop: Stop = { picked, mode, flow, at };
           flushSync(() => {
-            if (flow || picked[0] !== PROJECT) setFlowOn(flow);
+            if (mode === "write" && (flow || picked[0] !== PROJECT)) setFlowOn(flow);
+            setTrail(how.stop === undefined ? arrive(left, stop) : { ...left, now: how.stop });
             setHere(at ?? scenes[0]?.id ?? null);
-            setView({ key: ticket, picked, flow, ids, scenes, cursor: how.cursor, at });
+            setView({ key: ticket, picked, mode, flow, ids, scenes, cursor: how.cursor, at });
             setError(
               bad.length
                 ? `Left out ${bad.length === 1 ? "a document" : `${bad.length} documents`} that could not be read. ${bad[0]!.error}`
@@ -311,15 +397,22 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
     missed.current = opening.current;
     if (!view || opening.current) return;
     const picked = stillThere(manifest, view.picked);
-    if (!picked.length || same(pageFor(manifest, picked, view.flow, hidden), view.ids)) return;
-    void openPage(picked, { cursor: cursorIsInText() ? "text" : "stay", flow: view.flow });
+    if (!picked.length || same(idsFor(manifest, { ...view, picked }, hidden), view.ids)) return;
+    const { flow, mode } = view;
+    void openPage(picked, { cursor: cursorIsInText() ? "text" : "stay", flow, mode });
   }, [manifest, view, hidden, lookAgain, openPage]);
+
+  // On the cards and in the outline nothing is open, so nothing needs to be opened again.
+  // But what you had chosen there may be gone.
+  useEffect(() => {
+    if (isShelf(view?.mode) && here && !isInBinder(manifest, here)) setHere(null);
+  }, [manifest, view, here]);
 
   // Come back to the same place next time.
   useEffect(() => {
     if (!view) return;
-    const { picked, flow } = view;
-    localStorage.setItem(`last:${projectId}`, JSON.stringify({ picked, at: here, flow }));
+    const { picked, flow, mode } = view;
+    localStorage.setItem(`last:${projectId}`, JSON.stringify({ picked, at: here, flow, mode }));
   }, [view, here, projectId]);
 
   /**
@@ -365,9 +458,10 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
   // The way back from moves and trips to the trash: which things, and where they were.
   const undoable = useRef<Step[][]>([]);
 
-  const actions: BinderActions = useMemo(
+  const actions: ShelfActions = useMemo(
     () => ({
       pick: (ids) => void openPage(ids, { cursor: "stay" }),
+      open: (id) => void openPage([id], { cursor: "text", at: id, mode: "write" }),
       write: () => editor.current?.view.focus(),
       async add(place) {
         let id = "";
@@ -376,12 +470,25 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
           id = newId;
           return next;
         });
-        if (added) await openPage([id], { cursor: "title" });
+        if (added) await openPage([id], { cursor: "title", mode: "write" });
+      },
+      async addHere(place) {
+        let id = "";
+        const added = await change(async () => {
+          const [newId, next] = await api.addDocument("Untitled", place);
+          id = newId;
+          return next;
+        });
+        if (!added) return;
+        setHere(id);
+        setNaming(id);
       },
       rename: (id, title) =>
         void change(() => (id === PROJECT ? api.renameProject(title) : api.renameDocument(id, title))),
-      move: (ids, place) =>
+      move: (ids, to) =>
         void change(async (m) => {
+          const place = typeof to === "function" ? to(m) : to;
+          if (!place) return null;
           const from = placesOf(m, ids);
           const next = await api.moveDocuments(ids, place);
           if (from.length) undoable.current.push(from);
@@ -401,6 +508,15 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
       color: (ids, color, inside) => void change(() => api.setColor(ids, color, inside)),
       status: (ids, status) => void change(() => api.setStatus(ids, status)),
       kind: (ids, kind) => void change(() => api.setKind(ids, kind)),
+      goal: (ids, goal) => void change(() => api.setGoal(ids, goal)),
+      bigGoals: (book, day) => void change(() => api.setBigGoals(book, day)),
+      nameColor: (color, name) => void change(() => api.nameColor(color, name)),
+      dropped(ids, spot) {
+        if (spot.trash) actions.trash(ids);
+        else if (spot.place) actions.move(ids, spot.place);
+        else if (spot.mark && "color" in spot.mark) actions.color(ids, spot.mark.color, false);
+        else if (spot.mark) actions.status(ids, spot.mark.status);
+      },
       hide: (ids, isHidden) =>
         setHidden((before) => {
           const next = new Set(before);
@@ -408,7 +524,7 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
           localStorage.setItem(`hidden:${projectId}`, JSON.stringify([...next]));
           return next;
         }),
-      read: () => void openPage([PROJECT], { cursor: "text", flow: true }),
+      read: () => void openPage([PROJECT], { cursor: "text", flow: true, mode: "write" }),
       merge(ids) {
         const { manifest } = newest.current;
         const [first, ...rest] = inOrder(manifest, ids);
@@ -430,12 +546,16 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
               if (!(await change(() => api.mergeDocuments([first, ...rest])))) return;
               whereYouWere.delete(first);
               setSnapshotsTaken((n) => n + 1);
-              await openPage([first], { cursor: "stay" });
+              const { view } = newest.current;
+              // On the cards you see what became of it right there.
+              if (view && isShelf(view.mode) && !view.picked.includes(first)) setHere(first);
+              else await openPage([first], { cursor: "stay", mode: "write" });
               if (!isHushed("merge")) return;
               // Nobody asked, so say what happened, and offer the question back.
               setSaid({
                 text: `Merged into “${node.title}”. ${others} in the trash.`,
-                again: () => localStorage.removeItem("hush:merge"),
+                does: "Ask me next time",
+                run: () => localStorage.removeItem("hush:merge"),
               });
             }),
         });
@@ -574,7 +694,9 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
           return setError(String(e));
         }
         setSnapshotsTaken((n) => n + 1);
-        await openPage(view.picked, { cursor: "text", at: here, flow: view.flow });
+        const { picked, flow, mode } = view;
+        // The cards show no text, so there's nothing there to open again.
+        if (mode === "write") await openPage(picked, { cursor: "text", at: here, flow, mode });
       }),
     [locked, openPage],
   );
@@ -600,6 +722,113 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
     return () => void (old = true);
   }, [here, view, savers]);
 
+  /** The switch at the top: look at the same thing in another way. */
+  const showAs = useCallback(
+    (mode: Mode): Promise<boolean> => {
+      const { manifest, view, here } = newest.current;
+      if (!view || mode === view.mode) return Promise.resolve(false);
+      if (mode === "overview") {
+        setShelf("");
+        return openPage([PROJECT], { cursor: "stay", mode });
+      }
+      if (mode === "write") {
+        // The card you had chosen, or else all of it as one text. Only that second one
+        // says something about how you like to look at things with others inside them.
+        if (isShelf(view.mode) && here) return openPage([here], { cursor: "text", at: here, mode });
+        setShelf("");
+        return openPage(view.picked, { cursor: "text", mode });
+      }
+      setShelf(mode);
+      if (view.mode !== "write") return openPage(view.picked, { cursor: "stay", mode, at: here });
+      // From one scene, that's the cards of whatever it's in, with this one chosen.
+      const [first, ...others] = view.picked;
+      const path = first ? pathTo(manifest.binder, first) : [];
+      const holds = first === PROJECT || others.length > 0 || !!path.at(-1)?.children?.length;
+      const picked = holds ? view.picked : [path.at(-2)?.id ?? PROJECT];
+      return openPage(picked, { cursor: "stay", mode, at: here });
+    },
+    [openPage, setShelf],
+  );
+
+  /** Back or forward, to where you've been. */
+  const isStillThere = (stop: Stop) =>
+    stop.picked.length > 0 && stillThere(newest.current.manifest, stop.picked).length === stop.picked.length;
+  const travel = useCallback(
+    (step: 1 | -1) => {
+      const { trail } = newest.current;
+      const stop = nextStop(trail, step, isStillThere);
+      if (stop < 0) return;
+      const { picked, mode, flow, at } = trail.stops[stop]!;
+      void openPage(picked, { cursor: cursorIsInText() ? "text" : "stay", mode, flow, at, stop });
+    },
+    [openPage],
+  );
+
+  // Focus takes the whole screen, and gives it back unless you had it already.
+  const wasFull = useRef(false);
+  const goFocus = useCallback(
+    async (on: boolean) => {
+      const window = getCurrentWindow();
+      if (on) {
+        if (newest.current.view?.mode !== "write" && !(await showAs("write"))) return;
+        wasFull.current = await window.isFullscreen().catch(() => false);
+      }
+      flushSync(() => setFocus(on));
+      if (!wasFull.current) await window.setFullscreen(on).catch(() => {});
+      editor.current?.view.focus();
+    },
+    [showAs],
+  );
+
+  // A stray thought. Afterwards you're back exactly where you were.
+  const beforeSlip = useRef<Element | null>(null);
+  const openSlip = useCallback(() => {
+    beforeSlip.current = document.activeElement;
+    setSlip(true);
+  }, []);
+  const closeSlip = useCallback(() => {
+    flushSync(() => setSlip(false));
+    const back = beforeSlip.current;
+    if (back?.matches(".page")) editor.current?.view.focus();
+    else if (back instanceof HTMLElement && back.isConnected) back.focus();
+  }, []);
+  const keepThought = useCallback(
+    (text: string) => {
+      slipDraft.current = "";
+      closeSlip();
+      if (!text.trim()) return;
+      void change(() => api.addThought(text)).then((ok) => {
+        // Couldn't be saved. The error says why, and the words are still on the slip.
+        if (!ok) slipDraft.current = text;
+        else setSaid({ text: "In the inbox." });
+      });
+    },
+    [change, closeSlip],
+  );
+
+  /** Make a document of a thought. */
+  const plant = useCallback(
+    async (thought: api.Thought, spot: Spot | null) => {
+      const { view } = newest.current;
+      const onShelf = isShelf(view?.mode);
+      const around = onShelf && view!.picked.length === 1 && view!.picked[0] !== PROJECT ? view!.picked[0]! : null;
+      const place = spot?.place ?? (around ? { inside: around } : "end");
+      let id = "";
+      const planted = await change(async () => {
+        const [newId, next] = await api.plantThought(thought.id, place);
+        id = newId;
+        return next;
+      });
+      if (!planted) return;
+      if (spot?.mark) actions.dropped([id], spot);
+      if (typeof place === "object" && "inside" in place) setOpen(place.inside, true);
+      if (!onShelf) return void openPage([id], { cursor: "title", mode: "write" });
+      setHere(id);
+      setNaming(id);
+    },
+    [actions, change, openPage, setOpen],
+  );
+
   /**
    * Ctrl+1: out, to everything around this document as one text, or in, to only this
    * one. The cursor stays at the same word.
@@ -608,8 +837,8 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
   const goInOrOut = useCallback(
     (into?: string) => {
       const { manifest, view, here, hidden } = newest.current;
-      // From the overview there's only one way: into the whole book.
-      if (view?.picked[0] === PROJECT && !view.flow) return actions.read();
+      // From anything that isn't text there's only one way: into the text of it.
+      if (view && view.mode !== "write") return void showAs("write");
       if (!view || !here) return;
       const cursor: Cursor = cursorIsInText() ? "text" : "stay";
       if (into || view.ids.length > 1) {
@@ -625,7 +854,7 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
       const out = ways.find((picked) => page(picked).length > 1);
       if (out) void openPage(out, { cursor, at: here, flow: true });
     },
-    [actions, openPage],
+    [openPage, showAs],
   );
 
   /** Take the emojis out of what's selected, or out of the whole page. */
@@ -655,8 +884,22 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
       page.commands.setTextSelection(spot.start + 1);
       center(page, spot.start + 1);
     } else if (page && id === here) goToNext(page, query);
-    else void openPage([id], { cursor: "found", at: id });
+    else void openPage([id], { cursor: "found", at: id, mode: "write" });
   }
+
+  const goSearch = useCallback(
+    (words?: string) => {
+      setShowBinder(true);
+      setSide("binder");
+      if (words) setQuery(words);
+      requestAnimationFrame(() => {
+        const box = document.getElementById("search") as HTMLInputElement | null;
+        box?.focus();
+        box?.select();
+      });
+    },
+    [setShowBinder, setSide],
+  );
 
   const toBinder = () => {
     setQuery("");
@@ -666,14 +909,12 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
     );
   };
 
-  const onError = useCallback((e: unknown) => setError(String(e)), []);
-
   // Open where you left off.
   useEffect(() => {
-    const { picked, at, flow } = loadLast(projectId);
+    const { picked, at, flow, mode } = loadLast(projectId);
     const start = stillThere(project.manifest, picked);
     const first = project.manifest.binder[0]?.id;
-    if (start.length) void openPage(start, { cursor: "text", at, flow });
+    if (start.length) void openPage(start, { cursor: "text", at, flow, mode });
     else void openPage([first ?? PROJECT], { cursor: "text" });
   }, [project, projectId, openPage]);
 
@@ -694,6 +935,12 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
   const addNearCurrent = useCallback(
     (inside: boolean) => {
       const { manifest, view, here } = newest.current;
+      if (view && isShelf(view.mode)) {
+        const last = view.picked.at(-1)!;
+        if (here) return actions.addHere(inside ? { inside: here } : { after: here });
+        if (view.picked.length > 1) return actions.addHere({ after: last });
+        return actions.addHere(last === PROJECT ? "end" : { inside: last });
+      }
       // With the project's own row picked and the cursor not in the text, "here" is
       // only the first scene on the page. Then a new one belongs at the end.
       const nowhere = view?.picked[0] === PROJECT && !cursorIsInText();
@@ -705,14 +952,36 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.key === "F9") setShowBinder((on) => !on);
-      else if (event.key === "F10") setShowInspector((on) => !on);
-      if (event.key === "F9" || event.key === "F10") return handled(event);
+      // While a question is on the screen, the keys are for that.
+      if (document.querySelector("dialog[open]")) return;
+      const { focus } = newest.current;
+      if (event.key === "F9" || event.key === "F10" || event.key === "F11") {
+        if (event.key === "F11") void goFocus(!focus);
+        else if (!focus) (event.key === "F9" ? setShowBinder : setShowInspector)((on) => !on);
+        return handled(event);
+      }
+      if (event.key === "Escape" && focus && !document.querySelector(".slip, .menu")) {
+        void goFocus(false);
+        return handled(event);
+      }
+      if (event.altKey && !event.ctrlKey && !event.shiftKey) {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        travel(event.key === "ArrowLeft" ? -1 : 1);
+        return handled(event);
+      }
 
       if (!event.ctrlKey || event.altKey) return;
       const key = event.key.toLowerCase();
+      const views: Record<string, Mode> = { "2": "cards", "3": "outline", "4": "overview" };
       if (key === "n") addNearCurrent(event.shiftKey);
       else if (key === "1" && !event.shiftKey) goInOrOut();
+      else if (views[key] && !event.shiftKey) {
+        if (focus) void goFocus(false);
+        void showAs(views[key]);
+      } else if (key === "p" && !event.shiftKey) setPalette(true);
+      else if (key === " ") {
+        if (!document.querySelector(".slip")) openSlip();
+      }
       else if (key === "+" || key === "=") zoomBy(1);
       else if (key === "-") zoomBy(-1);
       else if (key === "0" && !event.shiftKey) setZoom(100);
@@ -723,12 +992,8 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
         setPasting(true);
       } else if (key === "s") void (event.shiftKey ? takeSnapshot("") : settle());
       else if (key === "f" && !event.shiftKey) {
-        setShowBinder(true);
-        requestAnimationFrame(() => {
-          const box = document.getElementById("search") as HTMLInputElement | null;
-          box?.focus();
-          box?.select();
-        });
+        if (focus) void goFocus(false);
+        goSearch();
       }
       else return;
       handled(event);
@@ -763,21 +1028,31 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
   }, [
     addNearCurrent,
     flush,
+    goFocus,
     goInOrOut,
+    goSearch,
+    openSlip,
     setShowBinder,
     setShowRuler,
     setZoom,
     settle,
+    showAs,
     takeSnapshot,
+    travel,
     zoomBy,
   ]);
 
   const node = here ? findNode(manifest, here) : undefined;
   const trashed = node ? isTrashed(manifest, node.id) : false;
+  const mode = view?.mode ?? null;
+  const isText = mode === "write";
   const isProject = view?.picked[0] === PROJECT;
-  const isOverview = isProject && !view!.flow;
-  const isFlow = view !== null && view.ids.length > 1;
-  const alone = view && !isFlow ? view.scenes[0] : undefined;
+  const isFlow = isText && view!.ids.length > 1;
+  const alone = isText && !isFlow ? view!.scenes[0] : undefined;
+  const color = useMemo(
+    () => (here ? paintAll(manifest, hidden).get(here)?.color : undefined),
+    [manifest, hidden, here],
+  );
 
   // What to paint above each scene. The outermost ones on this page are at level 0.
   const titles = useMemo(() => {
@@ -793,38 +1068,52 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
   }, [manifest, view]);
 
   const saveState = worst(Object.values(saveStates));
+  const today = writersDay(new Date());
+  const written = days[today] ?? 0;
+  const dayGoal = manifest.day_goal ?? null;
+  const book = weights.get(PROJECT) ?? NO_WEIGHT;
 
-  const binderButton = (
-    <button
-      className="icon"
-      title={`${showBinder ? "Hide" : "Show"} the binder (F9)`}
-      onClick={() => setShowBinder(!showBinder)}
-    >
-      <Icon name="left" />
-    </button>
-  );
-  const left = (
-    <>
-      {!showBinder && binderButton}
-      {(node || isOverview) && (
-        <strong className="name">{isOverview ? manifest.title : node!.title}</strong>
-      )}
-    </>
-  );
+  // Where you are, from the project down.
+  const crumbs: Crumb[] = useMemo(() => {
+    const all: Crumb[] = [{ id: PROJECT, title: manifest.title }];
+    if (!view || view.mode === "overview") return all;
+    const id = view.mode === "write" ? here : view.picked.length === 1 ? view.picked[0]! : null;
+    if (!id) {
+      if (view.picked.length > 1) all.push({ id: "several", title: `${view.picked.length} documents` });
+    } else if (id !== PROJECT) {
+      const path = pathTo(manifest.binder, id);
+      const from = path.length ? path : [{ id: TRASH, title: "Trash" }, findNode(manifest, id)];
+      all.push(...from.flatMap((n) => (n ? [{ id: n.id, title: n.title }] : [])));
+    }
+    return all;
+  }, [manifest, view, here]);
+
+  /** The words at the bottom about what you're looking at. */
+  function about(): string[] {
+    const total = `${wordsText(book.words)} in the book`;
+    if (!view) return [];
+    if (isText) {
+      if (!node) return [];
+      const sum = view.ids.reduce((n, id) => n + (counts.get(id) ?? 0), 0);
+      const here = isFlow ? `${wordsText(sum)} in ${view.scenes.length} documents` : wordsText(sum);
+      return isBookNode ? [here, total] : [here];
+    }
+    const shown = isProject || view.picked.length > 1 ? null : view.picked[0]!;
+    const inside = shown ? (findNode(manifest, shown)?.children ?? []) : manifest.binder;
+    const what = documentsText(inside);
+    if (view.picked.length > 1) return [`${view.picked.length} picked`, total];
+    return shown ? [what, wordsText(weights.get(shown)?.words ?? 0), total] : [what, total];
+  }
+  const isBookNode = !!node && isInBook(node.kind) && !trashed;
+
   const nothingAround = !isFlow && (trashed || manifest.binder.flatMap(idsIn).length < 2);
-  const right = (
+  const afterTools = (
     <>
       <button
         className="icon"
-        title={
-          isFlow
-            ? "Only this document (Ctrl+1)"
-            : isOverview
-              ? "The whole book as one text (Ctrl+1)"
-              : "Everything around it as one text (Ctrl+1)"
-        }
+        title={isFlow ? "Only this document (Ctrl+1)" : "Everything around it as one text (Ctrl+1)"}
         aria-pressed={isFlow}
-        disabled={isOverview ? !manifest.binder.length : !node || nothingAround}
+        disabled={!node || nothingAround}
         onClick={() => {
           // Clicking the button took the cursor out of the text. Give it back first.
           editor.current?.view.focus();
@@ -833,244 +1122,395 @@ export function Workspace({ project, onClose, onSwitch }: Props) {
       >
         <Icon name="flow" />
       </button>
-      {!isOverview && node && (
-        <button
-          className="icon"
-          title="More"
-          aria-haspopup="menu"
-          onClick={(e) => {
-            const box = e.currentTarget.getBoundingClientRect();
-            setMoreMenu({ x: box.left, y: box.bottom + 2 });
-          }}
-        >
-          <Icon name="more" />
-        </button>
-      )}
-      <button
+      <MenuButton
         className="icon"
-        title={`${showInspector ? "Hide" : "Show"} the inspector (F10)`}
-        disabled={!node}
-        onClick={() => setShowInspector(!showInspector)}
+        title="More"
+        items={() => [
+          { label: "Paste options", keys: "Ctrl+Shift+V", run: () => setPasting(true) },
+          { label: "Remove emojis", run: dropEmojis },
+          null,
+          { label: "Ruler", keys: "Ctrl+Shift+R", on: showRuler, run: () => setShowRuler(!showRuler) },
+        ]}
       >
-        <Icon name="right" />
+        <Icon name="more" />
+      </MenuButton>
+      <button className="icon" title="Focus: only the words (F11)" onClick={() => void goFocus(true)}>
+        <Icon name="focus" />
       </button>
     </>
   );
 
-  return (
-    <div className="workspace">
-      <nav className="binder" hidden={!showBinder}>
-        <header>
-          <h1 title={project.folder}>{manifest.title}</h1>
-          <button
-            className="icon"
-            title="New"
-            aria-haspopup="menu"
-            onClick={(e) => {
-              const box = e.currentTarget.getBoundingClientRect();
-              setPlusMenu({ x: box.left, y: box.bottom + 2 });
-            }}
-          >
-            <Icon name="plus" />
-          </button>
-          {binderButton}
-        </header>
-        <SearchBox query={query} setQuery={setQuery} onLeave={toBinder} />
-        {query.trim() ? (
-          <Results
-            query={query}
-            current={here}
-            fresh={saveState === "saved" ? manifest : null}
-            save={flush}
-            onPick={pickResult}
-            onLeave={toBinder}
-          />
-        ) : (
-          <Binder
-            manifest={manifest}
-            picked={view?.picked ?? NONE}
-            here={here}
-            open={open}
-            setOpen={setOpen}
-            hidden={hidden}
-            actions={actions}
-          />
-        )}
-        <footer>
-          <button className="link" onClick={() => leave(onClose)}>
-            Close project
-          </button>
-          <button className="link" disabled={!backups} onClick={() => setShowBackups(true)}>
-            Backups
-          </button>
-          <button className="icon" title="Light or dark" onClick={switchTheme}>
-            <Icon name="contrast" />
-          </button>
-        </footer>
-        <Splitter />
-      </nav>
+  // Everything in the binder with something inside it, to open or close it all at once.
+  const holders = manifest.binder.flatMap(function find(n: api.Node): string[] {
+    return n.children?.length ? [n.id, ...n.children.flatMap(find)] : [];
+  });
+  const allShut = !holders.some((id) => open.has(id));
 
-      <main style={{ "--zoom": zoom / 100, "--width": `${width}cm` } as React.CSSProperties}>
-        <LookContext value={look}>
-          {error && (
-            <p className="notice" role="alert">
-              {error}{" "}
-              <button className="link" onClick={() => setError("")}>
-                Dismiss
-              </button>
-            </p>
-          )}
-          {node && trashed && (
-            <p className="notice">
-              This is in the trash.{" "}
-              <button className="link" onClick={() => actions.putBack(node.id)}>
-                Put it back
-              </button>
-            </p>
-          )}
-          {isOverview ? (
-            <Overview
-              manifest={manifest}
-              hidden={hidden}
-              actions={actions}
-              unsaved={(id) => savers.sticky.pending(id)}
-              onSticky={(id, text) => savers.sticky.changed(id, () => text)}
-              before={left}
-              after={right}
-            />
-          ) : view && isFlow ? (
-            <Flow
-              key={view.key}
-              name={view.picked.join(" ")}
-              scenes={view.scenes}
-              titles={titles}
-              at={view.at}
-              focus={view.cursor === "text"}
-              query={lit}
-              jump={view.cursor === "found" ? query : ""}
-              before={left}
-              after={right}
-              onReady={(e) => (editor.current = e)}
-              onChange={(id, html) => savers.text.changed(id, html)}
-              onWords={setWords}
-              onHere={setHere}
-              onOpen={goInOrOut}
-            />
-          ) : view && alone && node ? (
-            // The key gives every document its own editor, and so its own undo:
-            // Ctrl+Z can never bring one scene's text into another.
-            <Editor
-              key={view.key}
-              id={alone.id}
-              html={alone.html}
-              kind={node.kind}
-              focus={view.cursor === "text"}
-              query={lit}
-              jump={view.cursor === "found" ? query : ""}
-              before={left}
-              after={right}
-              onReady={(e) => (editor.current = e)}
-              onChange={(html) => savers.text.changed(alone.id, html)}
-              onWords={setWords}
-              title={
-                <TitleBox
-                  title={node.title}
-                  focus={view.cursor === "title"}
-                  onRename={(title) => actions.rename(node.id, title)}
-                  onEnter={actions.write}
-                />
-              }
-            />
+  const goalsPanel = () => {
+    setTab("progress");
+    setShowInspector(!(showInspector && tab === "progress"));
+  };
+  const toggleSide = (next: Side) => {
+    setShowBinder(!(showBinder && side === next));
+    setSide(next);
+  };
+  const [renamingProject, setRenamingProject] = useState(false);
+  const projectMenu = (): MenuEntry[] => [
+    { label: "Rename this project", run: () => setRenamingProject(true) },
+    { label: "Goals and progress", run: () => (setTab("progress"), setShowInspector(true)) },
+    { label: "Show the files", run: () => void api.showProjectFolder().catch(onError) },
+    { label: "Backups", run: () => setShowBackups(true) },
+    null,
+    { label: "New or other project", run: () => void leave(onClose) },
+    { label: "Close project", run: () => void leave(onClose) },
+  ];
+
+  const commands = (): Command[] => [
+    { name: "Write", icon: "pen", keys: "Ctrl+1", run: () => void showAs("write") },
+    { name: "Cards", icon: "cards", keys: "Ctrl+2", run: () => void showAs("cards") },
+    { name: "Outline", icon: "table", keys: "Ctrl+3", run: () => void showAs("outline") },
+    { name: "Overview", icon: "tree", keys: "Ctrl+4", run: () => void showAs("overview") },
+    { name: "Read the whole book as one text", icon: "flow", run: actions.read },
+    { name: "Focus: only the words", icon: "focus", keys: "F11", run: () => void goFocus(true) },
+    { name: "New document", icon: "plus", keys: "Ctrl+N", run: () => addNearCurrent(false) },
+    { name: "New document inside this one", icon: "plus", keys: "Ctrl+Shift+N", run: () => addNearCurrent(true) },
+    { name: "Stray thought", icon: "sticky", keys: "Ctrl+Space", run: openSlip },
+    { name: "Show the inbox", icon: "inbox", run: () => (setShowBinder(true), setSide("inbox")) },
+    { name: "Goals and progress", icon: "check", run: () => (setTab("progress"), setShowInspector(true)) },
+    { name: "Take a snapshot", icon: "camera", keys: "Ctrl+Shift+S", run: () => void takeSnapshot("") },
+    { name: "Backups", icon: "shield", run: () => setShowBackups(true) },
+    { name: "Search the project", icon: "search", keys: "Ctrl+F", run: () => goSearch() },
+    ...(isText
+      ? ([
+          { name: "Paste options", icon: "page", keys: "Ctrl+Shift+V", run: () => setPasting(true) },
+          { name: "Remove emojis", icon: "none", run: dropEmojis },
+          {
+            name: showRuler ? "Hide the ruler" : "Show the ruler",
+            icon: "rule",
+            keys: "Ctrl+Shift+R",
+            run: () => setShowRuler(!showRuler),
+          },
+        ] satisfies Command[])
+      : []),
+    { name: showBinder ? "Hide the binder" : "Show the binder", icon: "left", keys: "F9", run: () => setShowBinder(!showBinder) },
+    { name: showInspector ? "Hide the inspector" : "Show the inspector", icon: "right", keys: "F10", run: () => setShowInspector(!showInspector) },
+    { name: "Light or dark", icon: "contrast", run: switchTheme },
+    { name: "Show the project's files", icon: "folder", run: () => void api.showProjectFolder().catch(onError) },
+    { name: "Rename the project", icon: "book", run: () => setRenamingProject(true) },
+    { name: "Close the project", icon: "close", run: () => void leave(onClose) },
+  ];
+  // Documents you've been at, newest first, without the one you're at now.
+  const recent = [
+    ...new Set(trail.stops.flatMap((s) => s.at ?? (s.picked.length === 1 ? s.picked : [])).reverse()),
+  ].filter((id) => id !== here && id !== PROJECT);
+
+  const main = useRef<HTMLElement>(null);
+  const room = useRoom(main);
+  const canGo = (step: 1 | -1) => (nextStop(trail, step, isStillThere) < 0 ? null : () => travel(step));
+
+  const shelfProps = {
+    manifest,
+    picked: view?.picked ?? NONE,
+    hidden,
+    weights,
+    touched,
+    here,
+    setHere,
+    naming,
+    setNaming,
+    actions,
+    unsaved,
+    onType,
+    onNew: () => addNearCurrent(false),
+  };
+
+  return (
+    <div className="workspace" data-focus={focus || undefined}>
+      <Rail
+        side={showBinder ? side : null}
+        onSide={toggleSide}
+        thoughts={manifest.inbox?.length ?? 0}
+        project={projectMenu}
+        onBackups={backups ? () => setShowBackups(true) : null}
+        onTheme={switchTheme}
+      />
+
+      <aside className="binder" aria-label={side === "inbox" ? "Inbox" : "Binder"} hidden={!showBinder}>
+        <header>
+          <h1>{side === "inbox" ? "Inbox" : "Binder"}</h1>
+          {side === "inbox" ? (
+            <button className="icon" title="Write down a stray thought (Ctrl+Space)" onClick={openSlip}>
+              <Icon name="plus" />
+            </button>
           ) : (
             <>
-              <div className="toolbar">
-                {left}
-                <span className="push" />
-                {right}
-              </div>
+              <MenuButton
+                className="icon"
+                title="New"
+                items={() => [
+                  { label: "New document", keys: "Ctrl+N", run: () => addNearCurrent(false) },
+                  { label: "New document inside", keys: "Ctrl+Shift+N", run: () => addNearCurrent(true) },
+                ]}
+              >
+                <Icon name="plus" />
+              </MenuButton>
+              <button
+                className="icon"
+                title={allShut ? "Open everything" : "Close everything"}
+                disabled={!holders.length}
+                onClick={() => setOpen(holders, allShut)}
+              >
+                <Icon name="foldAll" />
+              </button>
+            </>
+          )}
+        </header>
+        {side === "inbox" ? (
+          <Inbox
+            manifest={manifest}
+            onWrite={openSlip}
+            onEdit={(id, text) => void change(() => api.editThought(id, text))}
+            onDrop={(thought) =>
+              void change(() => api.dropThought(thought.id)).then((ok) => {
+                if (!ok) return;
+                setSaid({
+                  text: "Thrown away.",
+                  does: "Bring it back",
+                  run: () => void change(() => api.addThought(thought.text, thought.at)),
+                });
+              })
+            }
+            onPlant={(thought, spot) => void plant(thought, spot)}
+          />
+        ) : (
+          <>
+            <SearchBox query={query} setQuery={setQuery} onLeave={toBinder} />
+            {query.trim() ? (
+              <Results
+                query={query}
+                current={here}
+                fresh={saveState === "saved" ? manifest : null}
+                save={flush}
+                onPick={pickResult}
+                onLeave={toBinder}
+              />
+            ) : (
+              <Weights value={weights}>
+                <Binder
+                  manifest={manifest}
+                  picked={view?.picked ?? NONE}
+                  here={here}
+                  open={open}
+                  setOpen={setOpen}
+                  hidden={hidden}
+                  actions={actions}
+                />
+              </Weights>
+            )}
+          </>
+        )}
+        <Splitter />
+      </aside>
+
+      <main
+        ref={main}
+        data-room={room === "tiny" ? "little" : room}
+        data-tiny={room === "tiny" || undefined}
+        style={{ "--zoom": zoom / 100, "--width": `${width}cm` } as React.CSSProperties}
+      >
+        <LookContext value={look}>
+          <Top
+            mode={mode}
+            onMode={(next) => {
+              // On "Write" already? Then it's the way in and out, like Ctrl+1.
+              if (next !== mode) void showAs(next);
+              else editor.current?.view.focus();
+            }}
+            crumbs={crumbs}
+            onCrumb={(id) => id !== TRASH && actions.pick([id])}
+            onBack={canGo(-1)}
+            onForward={canGo(1)}
+            binder={showBinder}
+            onBinder={() => setShowBinder(!showBinder)}
+            inspector={showInspector}
+            onInspector={() => setShowInspector(!showInspector)}
+            onPalette={() => setPalette(true)}
+          />
+          <div className="sheet" data-mode={mode ?? undefined}>
+            {error && (
+              <p className="notice" role="alert">
+                {error}{" "}
+                <button className="link" onClick={() => setError("")}>
+                  Dismiss
+                </button>
+              </p>
+            )}
+            {node && trashed && isText && (
+              <p className="notice">
+                This is in the trash.{" "}
+                <button className="link" onClick={() => actions.putBack(node.id)}>
+                  Put it back
+                </button>
+              </p>
+            )}
+            {view && mode === "cards" ? (
+              <Board key={view.picked.join()} {...shelfProps} />
+            ) : view && mode === "outline" ? (
+              <Outline key={view.picked.join()} {...shelfProps} />
+            ) : mode === "overview" ? (
+              <Overview
+                manifest={manifest}
+                hidden={hidden}
+                actions={actions}
+                unsaved={(id) => savers.sticky.pending(id)}
+                onSticky={(id, text) => onType("sticky", id, text)}
+              />
+            ) : view && isFlow ? (
+              <Flow
+                key={view.key}
+                name={view.picked.join(" ")}
+                scenes={view.scenes}
+                titles={titles}
+                at={view.at}
+                focus={view.cursor === "text"}
+                query={lit}
+                jump={view.cursor === "found" ? query : ""}
+                after={afterTools}
+                onReady={(e) => (editor.current = e)}
+                onChange={(id, html) => savers.text.changed(id, html)}
+                onCount={onCount}
+                onHere={setHere}
+                onOpen={goInOrOut}
+              />
+            ) : view && alone && node ? (
+              // The key gives every document its own editor, and so its own undo:
+              // Ctrl+Z can never bring one scene's text into another.
+              <Editor
+                key={view.key}
+                id={alone.id}
+                html={alone.html}
+                kind={node.kind}
+                focus={view.cursor === "text"}
+                query={lit}
+                jump={view.cursor === "found" ? query : ""}
+                after={afterTools}
+                onReady={(e) => (editor.current = e)}
+                onChange={(html) => savers.text.changed(alone.id, html)}
+                onCount={onCount}
+                title={
+                  <TitleBox
+                    title={node.title}
+                    focus={view.cursor === "title"}
+                    onRename={(title) => actions.rename(node.id, title)}
+                    onEnter={actions.write}
+                  />
+                }
+              />
+            ) : (
               <p className="empty">
                 {isProject && manifest.binder.length
                   ? "Everything is hidden. The eyes in the binder bring it back."
                   : "Nothing is open. Ctrl+N makes a new document."}
               </p>
-            </>
-          )}
-          <footer className="status">
-            <span className="count">
-              {node && `${words.toLocaleString("en")} ${words === 1 ? "word" : "words"}`}
-              {isFlow && ` in ${view.scenes.length} documents`}
-            </span>
-            <span className="said" role="status">
-              {said?.text}{" "}
-              {said?.again && (
-                <button
-                  className="link"
-                  onClick={() => {
-                    said.again!();
-                    setSaid(null);
-                  }}
-                >
-                  Ask me next time
-                </button>
-              )}
-            </span>
-            <SaveStatus state={saveState} />
-            <Zoom zoom={zoom} setZoom={setZoom} zoomBy={zoomBy} />
-          </footer>
+            )}
+            <StatusBar
+              today={written}
+              dayGoal={dayGoal}
+              here={about()}
+              onProgress={goalsPanel}
+              said={said}
+              onSaid={() => setSaid(null)}
+              state={saveState}
+              zoom={zoom}
+              setZoom={setZoom}
+              zoomBy={zoomBy}
+            />
+          </div>
         </LookContext>
       </main>
 
-      {view && node && showInspector && (
+      {showInspector && (
         <Inspector
-          id={node.id}
-          fresh={view.key}
-          synopsis={savers.synopsis.pending(node.id) ?? node.synopsis ?? ""}
-          notes={notes?.id === node.id ? notes.text : null}
-          onSynopsis={(text) => savers.synopsis.changed(node.id, () => text)}
-          onNotes={(text) => {
-            savers.notes.changed(node.id, () => text);
-            // So it's still there if you hide the inspector and show it again.
-            setNotes({ id: node.id, text });
-          }}
-          taken={snapshotsTaken}
-          onTake={takeSnapshot}
-          readNow={readNow}
-          onRestore={restoreSnapshot}
-          onError={onError}
+          tab={tab}
+          setTab={setTab}
+          one={
+            view && node
+              ? {
+                  manifest,
+                  node,
+                  color,
+                  weight: weights.get(node.id) ?? NO_WEIGHT,
+                  fresh: view.key,
+                  synopsis: unsaved("synopsis", node.id) ?? node.synopsis ?? "",
+                  sticky: unsaved("sticky", node.id) ?? node.sticky ?? "",
+                  notes: notes?.id === node.id ? notes.text : null,
+                  actions,
+                  onSynopsis: (text) => onType("synopsis", node.id, text),
+                  onSticky: (text) => onType("sticky", node.id, text),
+                  onNotes: (text) => {
+                    savers.notes.changed(node.id, () => text);
+                    // So it's still there if you hide the inspector and show it again.
+                    setNotes({ id: node.id, text });
+                  },
+                  taken: snapshotsTaken,
+                  onTake: takeSnapshot,
+                  readNow,
+                  onRestore: restoreSnapshot,
+                  onError,
+                }
+              : null
+          }
+          progress={{ manifest, book, counts, days, today, onGoals: actions.bigGoals }}
         />
       )}
 
-      {plusMenu && (
-        <Menu
-          {...plusMenu}
-          onClose={closePlusMenu}
-          items={[
-            { label: "New document", keys: "Ctrl+N", run: () => addNearCurrent(false) },
-            {
-              label: "New document inside",
-              keys: "Ctrl+Shift+N",
-              run: () => addNearCurrent(true),
-            },
-            null,
-            { label: "New project", run: () => void leave(onClose) },
-          ]}
+      {focus && (
+        <aside className="focus-foot" aria-label="Focus">
+          <h1 className="unseen">{node?.title}</h1>
+          <button onClick={() => void goFocus(false)}>Esc, back to the desk</button>
+          <p>
+            <Triangle share={dayGoal ? written / dayGoal : 0} size={42} />
+            {todayText(written, dayGoal)}
+          </p>
+          <button onClick={openSlip}>Ctrl+Space, a stray thought</button>
+        </aside>
+      )}
+      {slip && (
+        <Slip
+          draft={slipDraft.current}
+          onDraft={(text) => (slipDraft.current = text)}
+          onKeep={keepThought}
+          onClose={closeSlip}
         />
       )}
-      {moreMenu && (
-        <Menu
-          {...moreMenu}
-          onClose={closeMoreMenu}
-          items={[
-            { label: "Paste options", keys: "Ctrl+Shift+V", run: () => setPasting(true) },
-            { label: "Remove emojis", run: dropEmojis },
-            null,
-            {
-              label: showRuler ? "Hide the ruler" : "Show the ruler",
-              keys: "Ctrl+Shift+R",
-              run: () => setShowRuler(!showRuler),
-            },
-          ]}
+      <Ghost />
+
+      {palette && (
+        <Palette
+          manifest={manifest}
+          recent={recent}
+          commands={commands()}
+          onOpen={(id) => actions.open(id)}
+          onSearch={goSearch}
+          onClose={() => setPalette(false)}
         />
+      )}
+      {renamingProject && (
+        <Modal onClose={() => setRenamingProject(false)}>
+          <h2>What is this project called?</h2>
+          <p className="row">
+            <RenameBox
+              title={manifest.title}
+              label="Name of the project"
+              onDone={(title) => {
+                setRenamingProject(false);
+                if (title && title !== manifest.title) actions.rename(PROJECT, title);
+              }}
+              onKey={() => {}}
+            />
+          </p>
+          <p className="hint">Its folder keeps the old name, so nothing that points to it breaks.</p>
+        </Modal>
       )}
       {pasting && editor.current && (
         <PasteView editor={editor.current} onClose={() => setPasting(false)} />
@@ -1160,51 +1600,51 @@ function worst(states: SaveState[]): SaveState {
   return states.reduce((a, b) => (rank(b) > rank(a) ? b : a));
 }
 
-/** A yes or no that is remembered between visits. */
-function useSwitch(name: string, atFirst = true) {
-  const [on, setOn] = useState(() => {
-    const saved = localStorage.getItem(name);
-    return saved ? saved === "yes" : atFirst;
-  });
-  useEffect(() => localStorage.setItem(name, on ? "yes" : "no"), [name, on]);
-  return [on, setOn] as const;
-}
-
-function SaveStatus({ state }: { state: SaveState }) {
-  if (typeof state === "object") {
-    return (
-      <strong role="alert">
-        Not saved, trying again. <span>{state.error}</span>
-      </strong>
-    );
-  }
-  const text = { saved: "Saved", unsaved: "Not saved yet", saving: "Saving" }[state];
-  return <span data-save={state}>{text}</span>;
-}
-
 const NONE: string[] = [];
+
+/** How something opens when you pick it and don't say how. */
+function usualMode(
+  m: api.Manifest,
+  picked: string[],
+  flow: boolean | undefined,
+  shelf: "cards" | "outline" | "",
+): Mode {
+  const [first] = picked;
+  if (flow !== undefined) return flow || first !== PROJECT ? "write" : "overview";
+  if (first === PROJECT) return shelf || "overview";
+  const holds = picked.length === 1 && isInBinder(m, first!) && !!findNode(m, first!)?.children?.length;
+  return shelf && holds ? shelf : "write";
+}
+
+/** How much room there is in the middle. With both panels open, or half a screen, some
+ * things have to give way. */
+type Room = "tiny" | "little" | "some" | "plenty";
+function useRoom(of: React.RefObject<HTMLElement | null>): Room {
+  const [room, setRoom] = useState<Room>("plenty");
+  useLayoutEffect(() => {
+    const look = () => {
+      const { width } = of.current!.getBoundingClientRect();
+      setRoom(width < 400 ? "tiny" : width < 640 ? "little" : width < 940 ? "some" : "plenty");
+    };
+    look();
+    const watch = new ResizeObserver(look);
+    watch.observe(of.current!);
+    return () => watch.disconnect();
+  }, [of]);
+  return room;
+}
 
 const isHushed = (name: string) => localStorage.getItem(`hush:${name}`) === "yes";
 
 /** What was on the page last time, and where in it you were. */
-function loadLast(projectId: string): { picked: string[]; at: string | null; flow?: boolean } {
+function loadLast(projectId: string): Partial<Stop> & Pick<Stop, "picked"> {
   const saved = localStorage.getItem(`last:${projectId}`);
-  if (!saved) return { picked: [], at: null };
+  if (!saved) return { picked: [] };
   try {
     return JSON.parse(saved);
   } catch {
     // Older versions kept only the id of one document.
     return { picked: [saved], at: saved };
-  }
-}
-
-/** Which nodes were open last time, or hidden. Only a view, so it isn't kept in the
- * project. */
-function loadSet(name: string): ReadonlySet<string> {
-  try {
-    return new Set(JSON.parse(localStorage.getItem(name) ?? "[]"));
-  } catch {
-    return new Set();
   }
 }
 

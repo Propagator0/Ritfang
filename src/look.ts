@@ -13,6 +13,8 @@ export interface Look {
   zoom: number;
   width: number;
   ruler: boolean;
+  /** Only the words. */
+  focus: boolean;
   setZoom: (zoom: number) => void;
   setWidth: (width: number) => void;
 }
@@ -21,6 +23,7 @@ export const LookContext = createContext<Look>({
   zoom: 100,
   width: WIDTH.normal,
   ruler: false,
+  focus: false,
   setZoom: () => {},
   setWidth: () => {},
 });

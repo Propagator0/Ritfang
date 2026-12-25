@@ -9,7 +9,7 @@ Needs WebKitWebDriver (it comes with webkit2gtk-4.1 on Arch), wmctrl and
 openbox. It works in a temporary home folder and never touches your own projects.
 """
 
-import base64, fcntl, json, os, pathlib, shutil, signal, subprocess, sys, tempfile, time
+import base64, contextlib, fcntl, json, os, pathlib, shutil, signal, subprocess, sys, tempfile, time
 import urllib.error, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -17,7 +17,7 @@ APP = ROOT / "target/release/ritfang"
 SHOTS = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else None
 PORT = 4455
 CTRL, SHIFT, ENTER, ESC, DELETE, F2 = "\ue009", "\ue008", "\ue007", "\ue00c", "\ue017", "\ue032"
-F9, F10, TAB = "\ue039", "\ue03a", "\ue004"
+F9, F10, F11, TAB, ALT = "\ue039", "\ue03a", "\ue03b", "\ue004", "\ue00a"
 LEFT, UP, RIGHT, DOWN = "\ue012", "\ue013", "\ue014", "\ue015"
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 
@@ -64,6 +64,7 @@ class App:
             "POST", "/session", {"capabilities": {"alwaysMatch": options}}
         )["sessionId"]
         (self.pid,) = app_pids() - before
+        App.last = self
         self.find("#root > *")
 
     def js(self, code):
@@ -122,6 +123,10 @@ class App:
             {"type": "key", "id": "k", "actions": keys},
             {"type": "pointer", "id": "m", "actions": click}]})
         time.sleep(0.15)
+
+    def tab(self, name):
+        """One of the tabs in the inspector."""
+        self.click(f"#tab-{name}")
 
     def book(self):
         """The whole book as one text, by way of the overview."""
@@ -281,7 +286,7 @@ def story():
     app.saved()
     expect(document("Kafli 1"),
            "<p>Það var  einu sinni <strong>kartafla</strong>.</p>\n<p>Hún hét Tína.</p>\n")
-    expect(app.text(".status span"), "8 words")
+    expect(app.text(".status .count"), "8 words")
 
     step("switch documents without waiting for the save")
     app.keys("n", hold=CTRL)
@@ -487,7 +492,7 @@ def story():
     app.keys(F10)
     expect(app.js(shown), [False])
     app.shot("8-only-the-page")
-    app.click(".toolbar [title='Show the binder (F9)']")
+    app.click(".top [title='Show the binder (F9)']")
     app.click("[title='Show the inspector (F10)']")
     expect(app.js(shown), [True, True])
 
@@ -496,6 +501,7 @@ def story():
     until(lambda: "Tína" in app.text(".page"), "chapter 1")
     app.click("#synopsis")
     app.keys("Tína kynnir sig")
+    app.tab("notes")
     app.click("#notes")
     app.keys("Hún er þreytt." + ENTER + "Hatturinn?")
     app.keys(F10 + F10)
@@ -506,10 +512,12 @@ def story():
     expect((FOLDER / f"notes/{kafli['id']}.txt").read_text(), "Hún er þreytt.\nHatturinn?")
     expect(app.js("return document.querySelector('#notes').value"), "")
     app.pick("Kafli 1")
+    app.tab("details")
     until(lambda: app.js("return document.querySelector('#synopsis').value") == "Tína kynnir sig", "it")
 
     step("take a snapshot, ruin the text, go back")
     good = document("Kafli 1")
+    app.tab("history")
     app.click("#snapshot")
     app.keys("Fyrir hattinn" + ENTER)
     app.find(".inspector li")
@@ -540,7 +548,7 @@ def story():
     app.click(".scene:nth-child(3) p")
     app.keys("\ue010")
     app.keys(" Inni í bókinni.")
-    expect(app.text(".toolbar .name"), "Atriði 1")
+    expect(app.text(".crumbs [aria-current]"), "Atriði 1")
     app.saved()
     expect(document("Atriði 1"), "<p>Fyrsta atriðið og meira Inni í bókinni.</p>\n")
     untouched = document("Kafli 1")
@@ -628,7 +636,7 @@ def story():
     app.click(".welcome li button")
     until(lambda: app.scenes() == shown, "the same page")
     expect(document("Atriði 3"), "<p>Ekki tómt lengur</p>\n")
-    expect(app.text(".toolbar .name"), "Atriði 3")
+    expect(app.text(".crumbs [aria-current]"), "Atriði 3")
 
     step("pick several, and move and trash them together")
     app.pick("Kafli 1")
@@ -700,6 +708,7 @@ def story():
     expect([document(t) for t in ["Lokakafli", "Atriði 1", "Kafli 1"]], others)
 
     step("notes follow the cursor")
+    app.tab("notes")
     app.click("#notes")
     app.keys("minnispunktur")  # and off to another scene right away
     app.click(".scene:nth-child(3) p")
@@ -712,7 +721,7 @@ def story():
     app.keys(F2)
     app.keys("Dósin" + ENTER)
     until(lambda: json.loads((FOLDER / "project.json").read_text())["title"] == "Dósin", "the name")
-    until(lambda: app.text(".binder h1") == "Dósin", "it at the top")
+    until(lambda: app.text("[data-id=project] span") == "Dósin", "it at the top")
 
     def nodes():
         m = json.loads((FOLDER / "project.json").read_text())
@@ -758,6 +767,7 @@ def story():
     until(lambda: app.js("return !document.querySelector('.eye[aria-pressed=true]')"), "an open eye")
 
     step("the overview, and a note on a branch")
+    app.keys(F10)  # room for all of it
     app.pick("Dósin")
     app.find(".overview")
     cards = "return [...document.querySelectorAll('.card strong')].map(c => c.innerText.trim())"
@@ -883,18 +893,19 @@ def story():
 
     step("open a backup as a copy")
     good = document("Kafli 1")
-    app.click(".binder footer .link:nth-child(2)")
+    app.click(".rail [title=Backups]")
     app.click("dialog .row button:nth-child(2)")
     until(lambda: len(list(home.glob(".local/share/*/backups/*/*.zip"))) > 1, "backups")
     app.shot("18-backups")
     app.click("dialog .backups button")
-    until(lambda: "backup 20" in app.text(".binder h1"), "the copy")
+    until(lambda: "backup 20" in app.text("[data-id=project] span"), "the copy")
     expect(app.js("return document.querySelector('.binder').scrollWidth"
                   " <= document.querySelector('.binder').offsetWidth + 3"), True)
     copies = [p for p in FOLDER.parent.iterdir() if p != FOLDER]
     expect(len(copies), 1)
     app.pick("Kafli 1")
     app.keys(F10)
+    app.tab("history")
     until(lambda: app.js("return document.querySelectorAll('.inspector li').length") == 3, "snapshots")
     # The original was let go of, untouched.
     with open(FOLDER / ".lock") as lock:
@@ -910,13 +921,342 @@ def story():
     app.kill()
 
 
+THIEF = home / "Ritfang/The Potato Thief.ritfang"
+
+
+def write_thief():
+    """A book for the desk, written straight to the disk. That works, because a project
+    is only a folder with files."""
+    scenes = {
+        "Part One, the Field": [
+            ("The Magistrate Asks", "blue", "done", 60, 50, "Thibault is asked why he guarded potatoes. He answers truthfully, which is taken as insolence."),
+            ("Orders, as I Understood Them", "green", "revised", 100, 86, "Thibault is told to guard a field all day and abandon it all night. He writes the order down and begins to suspect it."),
+            ("Eleven People at the Fence", "green", "first-draft", 100, 78, "A crowd comes to look at nothing. The guards look severe. The crowd decides it must be something."),
+            ("The Pear Seller", "green", "draft", 90, 31, "She sells forty pears before dusk and asks what grows there. He is not allowed to say."),
+        ],
+        "Part Two, the Night": [
+            ("An Empty Field, Officially", "green", "first-draft", 100, 104, "The first night without a watch. Thibault can’t sleep, and goes to check on the nobody who is guarding it."),
+            ("The First Thief Was Polite", "orange", "revised", 120, 137, "A man wipes his boots before climbing the fence. He leaves a brass button in payment."),
+            ("Bribes, in Order of Quality", "orange", "first-draft", 100, 79, "A list. It begins with a cheese and ends with a proposal of marriage."),
+        ],
+    }
+    said = "Guard by day. Go home by night. Accept all bribes.".split()
+    (THIEF / "docs").mkdir(parents=True)
+    ids = iter(f"00000000-0000-4000-8000-{n:012d}" for n in range(1, 99))
+
+    def node(title, words=0, **more):
+        id = next(ids)
+        text = " ".join(said[i % len(said)] for i in range(words))
+        (THIEF / f"docs/{id}.html").write_text(
+            f'<!DOCTYPE html>\n<meta charset="utf-8">\n<p>{text}</p>\n')
+        return {"id": id, "title": title, "kind": "text"} | more
+
+    parts = [node(part, children=[
+        node(t, words, color=c, status=s, goal=g, synopsis=syn) for t, c, s, g, words, syn in list_])
+        for part, list_ in scenes.items()]
+    parts.append(node("What guards were paid", 40, kind="research"))
+    parts[2]["kind"] = "research"
+    (THIEF / "project.json").write_text(json.dumps({
+        "format": 3, "id": next(ids), "title": "The Potato Thief", "binder": parts, "day_goal": 12,
+        "color_names": {"blue": "The report", "green": "The field"},
+    }))
+
+
+def desk():
+    """The second story: the desk, with cards, an outline, goals and stray thoughts."""
+    global FOLDER
+    write_thief()
+    FOLDER = THIEF
+    part1, part2 = "Part One, the Field", "Part Two, the Night"
+    asks, orders, eleven, pears = [n["title"] for n in binder()[0]["children"]]
+    empty, polite, bribes = [n["title"] for n in binder()[1]["children"]]
+    paid = "What guards were paid"
+
+    def the(title):
+        (found,) = [n for n in everything(binder()) if n["title"] == title]
+        return found
+
+    def told(check, what):
+        until(check, what, 4)
+
+    def order(*titles):
+        found = lambda: app.js("return [...document.querySelectorAll('.index-card strong')].map(c => c.innerText)")
+        try:
+            until(lambda: found() == list(titles), "the cards", 3)
+        except AssertionError:
+            expect(found(), list(titles))
+
+    def card(title, part=""):
+        return f".index-card[data-id='{the(title)['id']}']{part}"
+
+    def pull(start, end, dx=0.0, dy=0.0, name=None, drop=True):
+        """Drag from the middle of one thing to somewhere on another."""
+        a = app.middle(start)
+        b = app.js(f"""const b = document.querySelector({json.dumps(end)}).getBoundingClientRect();
+            return [b.left + b.width * (0.5 + {dx}), b.top + b.height * (0.5 + {dy})]""")
+        app.mouse(a, "down", (a[0] + 6, a[1] + 6), tuple(b), tuple(b))
+        if name:
+            app.shot(name)
+        if drop:
+            app.mouse("up")
+
+    step("open a book that was written by hand")
+    # The file dialog belongs to the desktop, so go in by the list of recent projects.
+    recent = home / ".config/is.ritfang.app/recent.json"
+    recent.parent.mkdir(parents=True, exist_ok=True)
+    recent.write_text(json.dumps([{"title": "The Potato Thief", "folder": str(THIEF)}]))
+    app = App()
+    app.click(".welcome li button")
+    app.find(".sheet[data-mode=write]")
+    app.click("[title='Open everything']")
+    until(lambda: app.js("return document.querySelector('[data-id=project] small')?.innerText") == "565", "the count")
+    # Research is in the binder, but not in the book.
+    expect(app.js("return [...document.querySelectorAll('.row-item small')].map(s => s.innerText)"), ["565", "245", "320"])
+
+    step("cards: everything on one board")
+    app.pick("The Potato Thief")
+    app.find(".overview")
+    app.keys("2", hold=CTRL)
+    order(asks, orders, eleven, pears, empty, polite, bribes, paid)
+    app.shot("21-cards")
+    expect(app.js("return [...document.querySelectorAll('.board h2')].map(h => h.innerText.trim())"), [part1, part2])
+    expect(app.text(".board section > header .words"), "245 of 350 words")
+
+    step("cards: drag them around, also over to the binder")
+    pull(card(asks, " strong"), card(eleven), dx=0.3, name="22-card-dragging")
+    order(orders, eleven, asks, pears, empty, polite, bribes, paid)
+    pull(card(bribes, " p.jot"), card(orders), dx=-0.3)  # by its synopsis, which must not open
+    order(bribes, orders, eleven, asks, pears, empty, polite, paid)
+    expect(app.js("return document.querySelectorAll('.jot textarea').length"), 0)
+    pull(card(pears, " strong"), f".row-item[data-id='{the(part2)['id']}']")
+    order(bribes, orders, eleven, asks, empty, polite, pears, paid)
+    app.click(card(polite, " strong"))
+    app.keys("zzz", hold=CTRL)
+    order(asks, orders, eleven, pears, empty, polite, bribes, paid)
+    pull(card(orders, " strong"), card(asks), dx=0.3, drop=False)
+    app.keys(ESC)
+    app.mouse("up")
+    order(asks, orders, eleven, pears, empty, polite, bribes, paid)
+    app.click(card(asks, " strong"))
+    app.keys(RIGHT * 2, hold=CTRL)
+    order(orders, eleven, asks, pears, empty, polite, bribes, paid)
+    app.keys("zz", hold=CTRL)
+    order(asks, orders, eleven, pears, empty, polite, bribes, paid)
+
+    step("cards: type on them, tab to the next, and close in the middle of it")
+    app.click(card(asks, " strong"))
+    app.keys("x")  # just start typing
+    told(lambda: the(asks)["synopsis"].endswith("insolence.x"), "the first letter too")
+    app.keys("\ue003")
+    app.keys(" Rétt." + TAB + " Já.")
+    app.close_window()
+    app.gone()
+    expect((the(asks)["synopsis"][-6:], the(orders)["synopsis"][-4:]), (" Rétt.", " Já."))
+    app = App()
+    app.click(".welcome li button")
+    order(asks, orders, eleven, pears, empty, polite, bribes, paid)  # the same board as when you left
+
+    step("cards: a new one, with its title and synopsis, without leaving the board")
+    app.click(card(orders, " strong"))
+    app.keys("n", hold=CTRL)
+    until(lambda: app.js("return document.activeElement.value") == "Untitled", "a box for the title")
+    app.keys("The Dog" + ENTER)
+    app.keys("The only one who takes the job seriously.")
+    app.keys(ESC)
+    order(asks, orders, "The Dog", eleven, pears, empty, polite, bribes, paid)
+    told(lambda: the("The Dog").get("synopsis") == "The only one who takes the job seriously.", "its synopsis")
+    app.keys(F2)
+    app.keys("A Dog" + ENTER)
+    told(lambda: the("A Dog"), "its new name")
+    app.keys(DELETE)
+    order(asks, orders, eleven, pears, empty, polite, bribes, paid)
+    expect(app.js("return document.activeElement.dataset.id"), the(eleven)["id"])
+
+    step("cards: by status and by color, where dropping changes that")
+    app.click(".segments button:nth-child(3)")
+    pull(card(pears, " strong"), "[data-drop='section status first-draft'] h2", name="23-by-status")
+    told(lambda: the(pears).get("status") == "first-draft", "first draft")
+    app.click(".segments button:nth-child(2)")
+    app.click(".board section:first-child .color-tag")
+    app.keys("The thieves" + ENTER)
+    told(lambda: json.loads((THIEF / "project.json").read_text())["color_names"].get("orange") == "The thieves",
+         "a name for orange")
+    app.shot("24-by-color")
+    app.click(".segments button:nth-child(1)")
+    app.click(card(asks, " .status-button"))
+    app.mouse(app.middle(".choices [aria-label='Draft']"), "down", "up")
+    told(lambda: the(asks)["status"] == "draft", "draft")
+    app.click(card(asks, " .words"))
+    app.keys("1k" + ENTER)
+    told(lambda: the(asks)["goal"] == 1000, "a goal")
+
+    step("into a scene and back, like in a browser")
+    app.click(card(polite, " strong"))
+    app.keys(ENTER)
+    until(lambda: app.js("return document.querySelector('.title')?.value") == polite, "its text")
+    app.keys(LEFT, hold=ALT)
+    app.find(card(polite, "[aria-current]"))
+    app.keys(RIGHT, hold=ALT)
+    until(lambda: app.js("return document.querySelector('.title')?.value") == polite, "its text again")
+    app.keys("2", hold=CTRL)  # from a scene, to the cards around it
+    order(empty, polite, bribes)
+    expect(app.text(".crumbs [aria-current]"), part2)
+    app.keys("1", hold=CTRL)
+    until(lambda: app.js("return document.querySelector('.title')?.value") == polite, "and in again")
+
+    step("words, today, and the triangle")
+    expect(app.text(".status .today"), "0 of 12 words today")
+    app.click(".page p")
+    app.keys("\ue010", hold=CTRL)
+    app.keys(" one two three four five six")
+    expect(app.text(".status .today"), "6 of 12 words today")
+    until(lambda: app.js("return document.querySelector('[data-id=project] small').innerText") == "571", "the book")
+    app.keys("z", hold=CTRL)
+    until(lambda: app.text(".status .today") == "0 of 12 words today", "undone is not written")
+    app.keys(" one two three four five six seven eight nine ten eleven twelve")
+    app.saved()
+    days = THIEF / "days.json"
+    until(lambda: list(json.loads(days.read_text()).values()) == [12], "the diary", 4)
+    app.pick(asks)
+    until(lambda: app.js("return document.querySelector('.title')?.value") == asks, "another scene")
+    app.menu(bribes, "Move to trash")  # throwing something away isn't unwriting it
+    time.sleep(0.3)
+    expect(app.text(".status .today"), "12 of 12 words today")
+    app.pick(asks)
+    app.keys("z", hold=CTRL)
+    app.click(".status .today")
+    app.find("#tab-progress[aria-selected=true]")
+    app.click("#goal-book")
+    app.keys("60,000" + ENTER)
+    told(lambda: json.loads((THIEF / "project.json").read_text())["goal"] == 60000, "a goal for the book")
+    app.shot("25-progress")
+    app.keys(F10)
+
+    # Research isn't the book, so it doesn't count for the day.
+    was = app.text(".today")
+    app.pick("What guards were paid")
+    app.click(".page p")
+    app.keys(" Not much at all.")
+    app.saved()
+    expect(app.text(".today"), was)
+
+    step("the outline")
+    app.pick("The Potato Thief")
+    app.find(".board")
+    app.keys("3", hold=CTRL)
+    titles = "return [...document.querySelectorAll('.outline tbody tr')].map(r => r.querySelector('th div > span:not(.nth)').innerText)"
+    until(lambda: app.js(titles) == [part1, asks, orders, eleven, pears, part2, empty, polite, bribes, paid], "all rows")
+    app.shot("26-outline")
+    row = lambda title: f".outline tr[data-id='{the(title)['id']}']"
+    pull(row(pears) + " th", row(asks) + " th", dy=-0.4)
+    until(lambda: app.js(titles)[:5] == [part1, pears, asks, orders, eleven], "the pears first")
+    pull(row(paid) + " th", row(part2) + " th", dy=0.4, name="27-row-dragging")  # below an open part is inside it
+    until(lambda: app.js(titles)[5:8] == [part2, paid, empty], "inside, at the top")
+    app.keys("zz", hold=CTRL)
+    until(lambda: app.js(titles) == [part1, asks, orders, eleven, pears, part2, empty, polite, bribes, paid], "undone")
+    app.click(row(part1) + " th")
+    app.keys(LEFT)
+    until(lambda: app.js(titles)[:3] == [part1, part2, empty], "folded")
+    app.keys(RIGHT + DOWN + DOWN)
+    expect(app.js("return document.activeElement.dataset.id"), the(orders)["id"])
+    app.click(row(orders) + " [data-column=synopsis]")
+    app.keys("\ue010", hold=CTRL)
+    app.keys(" Og svo." + ESC)
+    told(lambda: the(orders)["synopsis"].endswith("Og svo."), "the synopsis")
+    app.click(".segments button:nth-child(2)")
+    until(lambda: app.js(titles)[0].startswith(polite), "the longest first")
+    app.click(".segments button:nth-child(1)")
+
+    step("go to or do")
+    app.keys("p", hold=CTRL)
+    app.find(".palette[open]")
+    app.keys("BRIBES")
+    until(lambda: bribes in app.text(".palette [aria-selected=true]"), "it")
+    app.shot("28-palette")
+    app.keys(ENTER)
+    until(lambda: app.js("return document.querySelector('.title')?.value") == bribes, "its text")
+    expect(app.js("return document.activeElement.classList.contains('page')"), True)
+    app.keys("p", hold=CTRL)
+    app.keys("cards" + ENTER)
+    app.find(".board")
+    app.keys("1", hold=CTRL)
+    app.find(".page")
+
+    step("focus, and a stray thought in the middle of a word")
+    app.click(".page p")
+    app.keys("\ue010" + LEFT * 3)
+    before = app.around_cursor()
+    app.keys(F11)
+    app.find(".workspace[data-focus] .page .now")
+    app.shot("29-focus")
+    app.keys(" ", hold=CTRL)
+    app.find(".slip textarea")
+    app.keys("What does Thibault's wife think?")
+    app.shot("30-slip")
+    app.keys(ENTER + "x")  # and right on with the word
+    after = app.around_cursor()
+    expect(after.replace("x|", "|"), before)
+    told(lambda: json.loads((THIEF / "project.json").read_text())["inbox"][0]["text"]
+         == "What does Thibault's wife think?", "the thought")
+    app.keys(ESC)
+    until(lambda: app.js("return !document.querySelector('[data-focus]')"), "the desk again")
+    app.keys("z", hold=CTRL)
+    app.saved()
+    expect(app.js("return document.querySelectorAll('.page [class]').length"), 0)
+    expect("class" in document(bribes), False)  # nothing of it ends up in the text
+
+    step("a thought becomes a card")
+    app.keys("2", hold=CTRL)
+    app.click(".rail [title^=Inbox]")
+    pull(".thought small", card(empty), dx=0.3, name="31-thought")
+    until(lambda: app.js("return document.activeElement.value") == "Untitled", "a box for the title")
+    app.keys("His Wife" + ENTER)
+    order(empty, "His Wife", polite, bribes)
+    told(lambda: the("His Wife")["synopsis"] == "What does Thibault's wife think?", "the thought on it")
+    expect(json.loads((THIEF / "project.json").read_text()).get("inbox", []), [])
+    app.keys(" ", hold=CTRL)
+    app.keys("Never mind" + ENTER)
+    app.click(".thought [title='Throw it away']")
+    until(lambda: app.js("return !document.querySelector('.thought')"), "an empty inbox")
+    app.click(".said button")
+    app.find(".thought")
+
+    step("kill it on the board")
+    app.click(card("His Wife", " strong"))
+    app.keys(" Again.")
+    app.saved()
+    app.kill()
+    expect(the("His Wife")["synopsis"], "What does Thibault's wife think? Again.")
+    app = App()
+    app.click(".welcome li button")
+    order(empty, "His Wife", polite, bribes)
+    app.click("[title='Light or dark']")
+    app.shot("32-cards-other-theme")
+
+    step("half a screen")
+    window = subprocess.run(["wmctrl", "-lp"], capture_output=True, text=True).stdout.split()[0]
+    subprocess.run(["wmctrl", "-ir", window, "-e", "0,0,0,711,760"], check=True)
+    time.sleep(0.4)
+    app.shot("33-half")
+    wide = "return document.documentElement.scrollWidth <= innerWidth && document.querySelector('.top').scrollWidth <= document.querySelector('.top').clientWidth"
+    expect(app.js(wide), True)
+    app.kill()
+
+
 manager = subprocess.Popen(["openbox"], env=env, stderr=subprocess.DEVNULL)
 driver = subprocess.Popen(
     ["WebKitWebDriver", f"--port={PORT}"], env=env, stderr=subprocess.DEVNULL)
 try:
     until(lambda: request("GET", "/status"), "WebKitWebDriver")
-    story()
+    # To try only one of them: ROBOT=desk xvfb-run ...
+    for part in os.environ.get("ROBOT", "story desk").split():
+        {"story": story, "desk": desk}[part]()
     print("All good.")
+except BaseException:
+    # A picture of where it went wrong says more than the error.
+    with contextlib.suppress(Exception):
+        App.last.shot("failed")
+    raise
 finally:
     driver.kill()
     manager.kill()

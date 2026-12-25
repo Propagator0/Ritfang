@@ -157,6 +157,21 @@ export function idsIn(node: Node): string[] {
   return [node.id, ...(node.children ?? []).flatMap(idsIn)];
 }
 
+/** "7 documents in 2 parts". A part is whatever has something inside, like a folder. */
+export function documentsText(nodes: Node[]): string {
+  let scenes = 0;
+  let parts = 0;
+  (function look(list: Node[]) {
+    for (const { children } of list) {
+      if (children?.length) parts += 1;
+      else scenes += 1;
+      look(children ?? []);
+    }
+  })(nodes);
+  const some = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+  return some(scenes, "document") + (parts ? ` in ${some(parts, "part")}` : "");
+}
+
 const everyId = (nodes: Node[]) => nodes.flatMap(idsIn);
 
 /** The same ids, in the order of the binder. */

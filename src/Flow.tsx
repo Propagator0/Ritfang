@@ -30,11 +30,10 @@ interface Props {
   query: string;
   /** Open at the first place with these words. */
   jump: string;
-  before: ReactNode;
   after: ReactNode;
   onReady: (editor: TipTap | null) => void;
   onChange: (id: string, html: () => string) => void;
-  onWords: (count: number) => void;
+  onCount: (id: string, words: number, typed: boolean) => void;
   /** The cursor is in this scene now. */
   onHere: (id: string) => void;
   /** You clicked on a scene's title. */
@@ -47,15 +46,13 @@ const lastTime = new Map<string, { here: string; scroll: number }>();
 // Counting a whole book on every key press would be slow. A scene that hasn't
 // changed is still the same object, so its count can be remembered.
 const counted = new WeakMap<Doc, number>();
-function wordsIn(doc: Doc): number {
-  return doc.children.reduce((sum, scene) => {
-    let count = counted.get(scene);
-    if (count === undefined) {
-      count = countWords(scene.textBetween(0, scene.content.size, "\n", "\n"));
-      counted.set(scene, count);
-    }
-    return sum + count;
-  }, 0);
+function wordsIn(scene: Doc): number {
+  let count = counted.get(scene);
+  if (count === undefined) {
+    count = countWords(scene.textBetween(0, scene.content.size, "\n", "\n"));
+    counted.set(scene, count);
+  }
+  return count;
 }
 
 const ruler = document.createElement("canvas").getContext("2d");
@@ -77,7 +74,7 @@ function isOnTitle(scene: HTMLElement, { clientX, clientY }: { clientX: number; 
 
 /** Many documents as one continuous text. See scenes.ts for how that stays safe. */
 export function Flow(props: Props) {
-  const { name, scenes, titles, query, onReady, onChange, onWords, onHere, onOpen } = props;
+  const { name, scenes, titles, query, onReady, onChange, onCount, onHere, onOpen } = props;
   const [content] = useState(() => joinScenes(scenes));
   const scroller = useRef<HTMLDivElement>(null);
   const saved = useRef<Doc | null>(null);
@@ -90,9 +87,9 @@ export function Flow(props: Props) {
       const { doc } = editor.state;
       for (const scene of changedScenes(saved.current!, doc)) {
         onChange(scene.attrs.id, () => sceneHtml(scene));
+        onCount(scene.attrs.id, wordsIn(scene), true);
       }
       saved.current = doc;
-      onWords(wordsIn(doc));
     },
     onSelectionUpdate({ editor }) {
       const spot = sceneHere(editor.state);
@@ -104,7 +101,7 @@ export function Flow(props: Props) {
     const { doc } = editor.state;
     saved.current = doc;
     onReady(editor);
-    onWords(wordsIn(doc));
+    for (const scene of doc.children) onCount(scene.attrs.id, wordsIn(scene), false);
     setTitles(editor, titles);
 
     const page = scroller.current!;
@@ -143,7 +140,7 @@ export function Flow(props: Props) {
   useEffect(() => markAll(editor, query), [editor, query]);
 
   return (
-    <Frame editor={editor} scroller={scroller} before={props.before} after={props.after}>
+    <Frame editor={editor} scroller={scroller} after={props.after}>
       <EditorContent
         editor={editor}
         onClick={(e) => {

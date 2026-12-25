@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 interface Props {
   title: string;
@@ -14,6 +14,16 @@ interface Props {
 
 /** The box itself. It opens as soon as it appears, and Escape closes it. */
 export function Modal(props: { wide?: boolean; onClose: () => void; children: ReactNode }) {
+  // Afterwards the keyboard goes back to where it was. The browser only does that by
+  // itself with Escape. When a button makes the box disappear, nothing has the keyboard.
+  const before = useRef(document.activeElement);
+  useEffect(
+    () => () => {
+      const at = before.current;
+      if (document.activeElement === document.body && at instanceof HTMLElement) at.focus();
+    },
+    [],
+  );
   return (
     <dialog
       className={props.wide ? "wide" : undefined}

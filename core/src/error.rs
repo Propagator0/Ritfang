@@ -12,6 +12,7 @@ pub enum Error {
     TooNew(u32),
     Damaged { path: PathBuf, why: String },
     NoSuchDocument,
+    NoSuchThought,
     EmptyTitle,
     InsideItself,
     TooDeep,
@@ -45,6 +46,7 @@ impl fmt::Display for Error {
                 write!(f, "{} could not be understood: {why}", path.display())
             }
             Error::NoSuchDocument => write!(f, "That document is not in this project."),
+            Error::NoSuchThought => write!(f, "That thought is no longer in the inbox."),
             Error::EmptyTitle => write!(f, "The project needs a name."),
             Error::InsideItself => write!(f, "A document can't be moved inside itself."),
             Error::TooDeep => {

@@ -18,13 +18,29 @@ export interface Node {
   /** What's inside gets a weaker version of the color. */
   color_inside?: boolean;
   status?: Status;
+  /** How many words you want, counting everything inside it. */
+  goal?: number;
   children?: Node[];
+}
+
+/** A stray thought in the inbox. */
+export interface Thought {
+  id: string;
+  text: string;
+  at: string;
 }
 
 export interface Manifest {
   id: string;
   title: string;
   sticky?: string;
+  /** How many words the book should have, and how many you want to write a day. */
+  goal?: number;
+  day_goal?: number;
+  /** What the colors stand for in this book. */
+  color_names?: Partial<Record<Color, string>>;
+  /** Newest first. */
+  inbox?: Thought[];
   binder: Node[];
   trash?: { node: Node }[];
 }
@@ -61,6 +77,12 @@ export interface Found {
     hit: string;
     after: string;
   };
+}
+
+export interface Measure {
+  id: string;
+  words: number;
+  touched: string | null;
 }
 
 export interface Snapshot {
@@ -109,6 +131,25 @@ export const setStatus = (ids: string[], status: Status | null) =>
   invoke<Manifest>("set_status", { ids, status });
 export const setColor = (ids: string[], color: Color | null, inside: boolean) =>
   invoke<Manifest>("set_color", { ids, color, inside });
+export const setGoal = (ids: string[], goal: number | null) =>
+  invoke<Manifest>("set_goal", { ids, goal });
+export const setBigGoals = (book: number | null, day: number | null) =>
+  invoke<Manifest>("set_big_goals", { book, day });
+export const nameColor = (color: Color, name: string) =>
+  invoke<Manifest>("name_color", { color, name });
+export const measure = () => invoke<Measure[]>("measure");
+/** Words written, by day: { "2026-12-25": 418 }. */
+export const readDays = () => invoke<Record<string, number>>("read_days");
+export const writeDay = (day: string, words: number) => invoke<void>("write_day", { day, words });
+
+export const addThought = (text: string, at: string | null = null) =>
+  invoke<Manifest>("add_thought", { text, at });
+export const editThought = (id: string, text: string) =>
+  invoke<Manifest>("edit_thought", { id, text });
+export const dropThought = (id: string) => invoke<Manifest>("drop_thought", { id });
+export const plantThought = (id: string, place: Place) =>
+  invoke<[id: string, manifest: Manifest]>("plant_thought", { id, place });
+
 export const readNotes = (id: string) => invoke<string>("read_notes", { id });
 export const writeNotes = (id: string, text: string) => invoke<void>("write_notes", { id, text });
 export const search = (query: string) => invoke<Found[]>("search", { query });
@@ -127,6 +168,7 @@ export const backUp = () => invoke<Backups>("back_up");
 export const setBackupFolder = (folder: string) =>
   invoke<Backups>("set_backup_folder", { folder });
 export const showBackupFolder = () => invoke<void>("show_backup_folder");
+export const showProjectFolder = () => invoke<void>("show_project_folder");
 export const restoreBackup = (file: string, parent: string) =>
   invoke<string>("restore_backup", { file, parent });
 
